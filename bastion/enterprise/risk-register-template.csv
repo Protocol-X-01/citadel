@@ -1,0 +1,6 @@
+risk_id,title,category,assets_affected,likelihood_1_5,impact_1_5,score,existing_controls,gaps,residual_risk_owner,treatment,review_date,status
+R-001,Ransomware encryption via unpatched edge/VPN,Initial access,Edge devices;VPN,4,5,20,MFA on VPN; EDR,KEV items >7d open,fill-in,Patch ≤7d or remove from internet,YYYY-MM-DD,open
+R-002,Data exfiltration before encryption (double extortion),Exfiltration,File servers;SaaS,4,5,20,Proxy logging,Servers have direct internet egress,fill-in,Default-deny egress + upload alerting,YYYY-MM-DD,open
+R-003,Backup destruction inhibits recovery,Recovery,Backup console;hypervisor,3,5,15,Immutable copy (verify),Backup plane reachable from server VLAN,fill-in,Isolate backup network; monthly restore tests,YYYY-MM-DD,open
+R-004,Critical vendor shutdown halts payments,Dependency,Payment vendor,3,4,12,Contract notice clause,No manual payment fallback tested,fill-in,Degraded-ops fallback + quarterly call-tree test,YYYY-MM-DD,open
+R-005,Responder/law-firm capacity unavailable in surge,Response,IR retainer,3,4,12,Retainer signed,Insurer panel mismatch,fill-in,Align retainers with insurer panel pre-incident,YYYY-MM-DD,open

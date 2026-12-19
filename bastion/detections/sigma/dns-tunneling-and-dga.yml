@@ -1,0 +1,32 @@
+title: Possible DNS Tunneling or DGA Activity
+id: 8f2a6c1e-4b7d-4e2a-9c11-444444444444
+status: test
+description: Detects unusually long DNS queries, TXT/NULL record abuse, and NXDOMAIN bursts consistent with DNS tunneling or domain-generation algorithms used for C2/exfiltration (MITRE T1071.004, T1567). Requires DNS query logging (split-horizon resolver, Zeek, or EDR DNS telemetry).
+references:
+    - https://attack.mitre.org/techniques/T1071/004/
+    - https://attack.mitre.org/techniques/T1567/
+author: BASTION
+date: 2026-12-19
+tags:
+    - attack.command_and_control
+    - attack.t1071.004
+    - attack.exfiltration
+    - attack.t1567
+logsource:
+    category: dns_query
+    product: windows
+detection:
+    selection_long:
+        QueryName|re:
+            - '^.{55,}$'
+    selection_txt:
+        QueryType|in:
+            - 'TXT'
+            - 'NULL'
+        QueryName|re:
+            - '^.{40,}$'
+    # Aggregation (SIEM-side): >30 NXDOMAIN responses from one host in 10 minutes = DGA indicator.
+    condition: 1 of selection*
+level: high
+falsepositives:
+    - DNS-based security products, CDN/AV lookups with long names — baseline per-host over 2 weeks before paging.

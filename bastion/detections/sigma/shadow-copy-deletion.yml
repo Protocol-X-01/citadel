@@ -1,0 +1,34 @@
+title: Shadow Copy or Backup Deletion Before Ransomware Encryption
+id: 8f2a6c1e-4b7d-4e2a-9c11-111111111111
+status: test
+description: Detects abuse of volume shadow copy / backup deletion utilities commonly run before mass encryption (MITRE T1490). Tune to exclude approved backup software.
+references:
+    - https://attack.mitre.org/techniques/T1490/
+author: BASTION
+date: 2026-12-19
+tags:
+    - attack.impact
+    - attack.t1490
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        Image|endswith:
+            - '\vssadmin.exe'
+            - '\wbadmin.exe'
+            - '\wmic.exe'
+            - '\powershell.exe'
+            - '\pwsh.exe'
+        CommandLine|contains|all:
+            - 'delete'
+            - 'shadows'
+    selection_backup_wipe:
+        Image|endswith:
+            - '\vssadmin.exe'
+        CommandLine|contains:
+            - '/all'
+    condition: 1 of selection*
+level: high
+falsepositives:
+    - Approved backup/snapshot administration — allowlist by parent process, user, and change window.

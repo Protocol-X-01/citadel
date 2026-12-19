@@ -1,0 +1,28 @@
+title: Mass File Modification Consistent With Ransomware Encryption
+id: 8f2a6c1e-4b7d-4e2a-9c11-222222222222
+status: test
+description: Detects a single process rapidly modifying many files and/or renaming them with a new extension (MITRE T1486). Requires file-creation/modification telemetry (EDR/Sysmon 11) with aggregation in your SIEM — tune thresholds to baseline.
+references:
+    - https://attack.mitre.org/techniques/T1486/
+author: BASTION
+date: 2026-12-19
+tags:
+    - attack.impact
+    - attack.t1486
+logsource:
+    category: file_event
+    product: windows
+detection:
+    selection:
+        TargetFilename|endswith:
+            - '.locked'
+            - '.encrypted'
+            - '.enc'
+            - '.crypt'
+            - '.darkside'
+    # Aggregation (SIEM-side): alert when one Image modifies >50 distinct
+    # TargetFilenames within 5 minutes. Tune the count/window to your baseline.
+    condition: selection
+level: critical
+falsepositives:
+    - Backup, archiving, and encryption-at-rest tools — allowlist known-good processes by signer/path.
