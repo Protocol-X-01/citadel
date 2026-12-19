@@ -2,5 +2,4 @@ BASTION
 Copyright 2026 Protocol-X
 
 BASTION is a defensive blueprint and detection pack. It references MIRAGE
-(~/MIRAGE), a separate Protocol-X project under the Apache License, Version
-2.0; MIRAGE is not included in this release bundle.
+(~/MIRAGE), a separate Protocol-X project; MIRAGE is not included in this release bundle.

@@ -1,0 +1,34 @@
+title: Impair Defenses — Disable or Uninstall Security Tools
+id: 8f2a6c1e-4b7d-4e2a-9c11-666666666666
+status: test
+description: Detects attempts to disable, stop, or uninstall EDR, antivirus, or other security defenses — common ransomware precursor (MITRE T1562). Require process creation and service telemetry.
+references:
+    - https://attack.mitre.org/techniques/T1562/
+author: BASTION
+date: 2026-12-19
+tags:
+    - attack.defense_evasion
+    - attack.t1562
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection_stop:
+        Image|endswith:
+            - '\net.exe'
+            - '\sc.exe'
+        CommandLine|contains:
+            - 'stop'
+    selection_target:
+        CommandLine|contains|all:
+            - 'defender'
+            - 'sentinel'
+            - 'crowdstrike'
+            - 'carbonblack'
+            - 'sophos'
+            - 'mcafee'
+            - 'symantec'
+    condition: selection_stop and selection_target
+level: critical
+falsepositives:
+    - Legitimate security tool maintenance — allowlist by administrator, change ticket, and maintenance window.

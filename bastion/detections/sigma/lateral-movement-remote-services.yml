@@ -1,0 +1,33 @@
+title: Lateral Movement via Remote Services (SMB/RDP)
+id: 8f2a6c1e-4b7d-4e2a-9c11-555555555555
+status: test
+description: Detects SMB/RDP lateral movement from a single workstation to multiple servers — a common ransomware pattern after initial access (MITRE T1021). Require endpoint process and network telemetry.
+references:
+    - https://attack.mitre.org/techniques/T1021/
+author: BASTION
+date: 2026-12-19
+tags:
+    - attack.lateral_movement
+    - attack.t1021
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        Image|endswith:
+            - '\svchost.exe'
+            - '\services.exe'
+        CommandLine|contains:
+            - 'net use'
+            - 'wmic'
+            - 'psexec'
+            - 'rdp'
+    selection_file_share:
+        TargetFilename|contains:
+            - '\$\'
+            - 'admin$'
+            - 'c$'
+    condition: 1 of selection*
+level: high
+falsepositives:
+    - IT administration scripts — allowlist by signer, source host, and change window.
