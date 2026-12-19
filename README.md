@@ -1,5 +1,7 @@
 # CITADEL — BASTION × MIRAGE
 
+![CITADEL hero](assets/citadel-hero.svg)
+
 **CITADEL** unifies two Protocol-X defenses into one testable system:
 
 - **[BASTION](https://github.com/Protocol-X-01/bastion)** (`bastion/` here) — the ransomware shield program: blueprint, detection pack, enterprise governance, audit kit, and playbooks.
