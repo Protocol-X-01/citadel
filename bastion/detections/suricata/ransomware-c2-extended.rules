@@ -1,0 +1,17 @@
+# Additional ransomware C2 / exfiltration network rules.
+# Tune before enforcing — pair with egress allowlists, DNS RPZ, and NetFlow.
+# SIDs 1000010-1000019 reserved for this pack.
+
+# Periodic small outbound connections: possible C2 beaconing
+alert tcp any any -> any any (msg:"BASTION possible C2 beaconing - periodic small outbound"; flow:to_server,established; dsize:1:200; threshold: type both, track by_src, count 12, seconds 60; classtype:trojan-activity; sid:1000010; rev:1;)
+
+# Large outbound HTTP upload: possible exfiltration
+alert http any any -> any any (msg:"BASTION possible exfiltration - large HTTP upload"; flow:to_server,established; http.request_method; content:"POST"; http.client_body; threshold: type both, track by_src, bytes > 1000000, seconds 300; classtype:trojan-activity; sid:1000011; rev:1;)
+
+# Outbound connection to newly observed rare destination (heuristic: non-standard ports)
+alert tcp any any -> any any (msg:"BASTION outbound to non-standard port"; flow:to_server,established; dst_port:!80 !443 !53 !25 !465 !587 !993 !995; threshold: type both, track by_src, count 50, seconds 300; classtype:trojan-activity; sid:1000012; rev:1;)
+
+# DNS query to .top/.xyz/.buzz TLDs (commonly abused by DGA/C2)
+alert dns any any -> any any (msg:"BASTION DNS query to abused TLD"; dns.query; content:".top"; nocase; classtype:trojan-activity; sid:1000013; rev:1;)
+alert dns any any -> any any (msg:"BASTION DNS query to abused TLD"; dns.query; content:".xyz"; nocase; classtype:trojan-activity; sid:1000014; rev:1;)
+alert dns any any -> any any (msg:"BASTION DNS query to abused TLD"; dns.query; content:".buzz"; nocase; classtype:trojan-activity; sid:1000015; rev:1;)

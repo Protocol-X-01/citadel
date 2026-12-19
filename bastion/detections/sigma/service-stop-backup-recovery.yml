@@ -1,0 +1,29 @@
+title: Service Stop — Backup and Recovery Services
+id: 8f2a6c1e-4b7d-4e2a-9c11-777777777777
+status: test
+description: Detects stopping of backup, VSS, or recovery services before ransomware encryption — inhibits system recovery (MITRE T1489, T1490). Require service telemetry.
+references:
+    - https://attack.mitre.org/techniques/T1489/
+    - https://attack.mitre.org/techniques/T1490/
+author: BASTION
+date: 2026-12-19
+tags:
+    - attack.impact
+    - attack.t1489
+    - attack.t1490
+logsource:
+    category: service_state
+    product: windows
+detection:
+    selection:
+        ServiceName|contains:
+            - 'vss'
+            - 'backup'
+            - 'srservice'
+            - 'wer'
+        StartType|endswith:
+            - 'disabled'
+    condition: selection
+level: critical
+falsepositives:
+    - Approved backup maintenance — allowlist by administrator and change window.

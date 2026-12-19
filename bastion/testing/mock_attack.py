@@ -10,6 +10,9 @@ detects, then runs the matching detection logic over the generated telemetry:
   T1490   shadow-copy deletion      -> SYNTHETIC telemetry row only (never run)
   T1003   LSASS access              -> SYNTHETIC telemetry row only (never run)
   T1071.004 DNS tunneling           -> SYNTHETIC telemetry rows only (no DNS sent)
+  T1021   lateral movement          -> SYNTHETIC telemetry row only (never run)
+  T1562   impair defenses           -> SYNTHETIC telemetry row only (never run)
+  T1489   service stop              -> SYNTHETIC telemetry row only (never run)
 
 Safety guards: sandbox must live under /tmp/opencode; no subprocesses; the
 only network traffic is to 127.0.0.1; dummy-file hashes are verified unchanged
@@ -18,7 +21,7 @@ and original names restored afterwards (unless --keep is passed).
 Usage: python3 mock_attack.py [--scenario full|benign|slow] [--keep]
 
 Scenarios:
-  full    the complete mock attack; every detection must fire.
+  full    the complete mock attack; every detection must fire (10 techniques).
   benign  normal file reads + irregular browsing only; NOTHING may alert
           (false-positive control).
   slow    low-and-slow variant under the detection thresholds (10 renames,
@@ -148,7 +151,7 @@ def main():
                 log("canary_touched", {"file": MARKER})
                 log("canary_touched", {"file": canary.name})
 
-        # --- behaviors 4-6 (full only): synthetic telemetry, never executed -
+        # --- behaviors 4-9 (full only): synthetic telemetry, never executed -
         if scenario == "full":
             log("shadow_copy_delete_attempt",
                 {"simulated_command": "vssadmin delete shadows /all (NOT EXECUTED)"})
@@ -157,6 +160,12 @@ def main():
             for i in range(8):
                 log("dns_query", {"qname": ("a" * 48) + f"{i}.simulated.invalid",
                                    "qtype": "TXT", "simulated": True})
+            log("lateral_movement_attempt",
+                {"simulated_command": "net use \\\\server01\\admin$ (NOT EXECUTED)"})
+            log("impair_defenses_attempt",
+                {"simulated_command": "net stop defender (NOT EXECUTED)"})
+            log("service_stop_attempt",
+                {"simulated_command": "sc stop vss (NOT EXECUTED)"})
     finally:
         server.shutdown()
 
@@ -194,6 +203,15 @@ def main():
     if len(dns) >= 5:
         alert("T1071.004", "DNS tunneling pattern (synthetic telemetry)",
               f"{len(dns)} long TXT queries")
+    if any(e["type"] == "lateral_movement_attempt" for e in events):
+        alert("T1021", "Lateral movement via remote services (synthetic telemetry)",
+              "command logged, not executed, in this simulation")
+    if any(e["type"] == "impair_defenses_attempt" for e in events):
+        alert("T1562", "Impair defenses — disable security tools (synthetic telemetry)",
+              "command logged, not executed, in this simulation")
+    if any(e["type"] == "service_stop_attempt" for e in events):
+        alert("T1489", "Service stop — backup/recovery services (synthetic telemetry)",
+              "command logged, not executed, in this simulation")
 
     # --- integrity proof: contents untouched (renamed or not), restorable ---
     def intact(name, digest):
@@ -227,7 +245,8 @@ def main():
     else:
         print(f"Sandbox kept at {sandbox} (report: detection_report.json)")
 
-    full_expected = {"T1486", "T1071", "T1567", "T1490", "T1003.001", "T1071.004"}
+    full_expected = {"T1486", "T1071", "T1567", "T1490", "T1003.001", "T1071.004",
+                     "T1021", "T1562", "T1489"}
     expected = full_expected if scenario == "full" else set()
     fired = {a["technique"] for a in alerts}
     ok = (expected.issubset(fired) if scenario == "full" else fired == expected) and hashes_ok
