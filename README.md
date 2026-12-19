@@ -36,8 +36,16 @@ Sinkhole + tarpit at protocol-agnostic layers (DNS RPZ redirect, egress proxy, S
 - `bastion/` — the full BASTION v1.2.1 tree (blueprint, detections, enterprise layer, playbooks, mock-attack harness)
 - `locksmith.py` — the combined BASTION × MIRAGE scenario test described above
 
+## Assets
+
+- [`assets/citadel-banner.svg`](assets/citadel-banner.svg) — hero banner (vector, editable, no external dependencies)
+
 ## Status
 
 v1.0.0 — locksmith harness verified (early CONTAINED, late RECOVERED, MIRAGE Sentinel PASS). Next: wire MIRAGE's Docker loopback smoke suites into CI-style runs where Docker access exists.
 
-Apache License 2.0 — see `LICENSE` / `NOTICE`.
+## Copyright
+
+Copyright 2026 Protocol-X. All rights reserved.
+
+No license is granted to use, copy, modify, or distribute this software or any part of it without a separate written agreement from Protocol-X.
