@@ -42,6 +42,10 @@ MIRAGE (`~/MIRAGE`) is a separate Protocol-X project — a Go/NGINX defensive de
 - **v1.2.1 (this release):** v1.1.0 (enterprise layer) plus the mock-attack test harness with three scenarios — `full` (7/7 detections, hashes unchanged), `benign` (zero false positives), `slow` (documented under-threshold limit) — all verified passing on this host; MIRAGE's Go suite also green (its Docker loopback suites require docker-group access). Enterprise-ready bar: Maturity Level 3 sustained two quarters (see enterprise metrics).
 - **Next:** shadow-mode detections in a real environment → tune false positives → MIRAGE enforcement pilot. Offensive-model assistance (controlled adversary emulation in an isolated lab, per the blueprint's Tier rules) is planned as a follow-up improvement loop, not part of v1.0.0.
 
-## License
+## Copyright
 
-Apache License 2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+![Copyright](assets/copyright.svg)
+
+Copyright 2026 Protocol-X. All rights reserved.
+
+No license is granted to use, copy, modify, or distribute this software or any part of it without a separate written agreement from Protocol-X.
