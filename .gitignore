@@ -1,0 +1,4 @@
+__pycache__/
+*.tar.gz
+*.tar.gz.sha256
+/tmp/opencode/citadel-test/

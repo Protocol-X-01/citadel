@@ -1,0 +1,3 @@
+asset,owner,exposure,product,version,mfa_enforced,kev_match,kev_ransomware_flagged,cve_ids_checked,patch_status,last_patched,backup_admin_plane_reachable,last_verified,notes
+EXAMPLE-edge-vpn,IT,independent internet,Cisco ASA/FTD,fill-in,phishing-resistant,none,YES-rencheck,"CVE-2020-3259;CVE-2023-20269",patched,YYYY-MM-DD,no,YYYY-MM-DD,"Example row using Akira AA24-109A CVEs - replace with real asset"
+EXAMPLE-nginx-edge,IT,internet via reverse proxy,NGINX,MIRAGE-demo,app-level,none,check,see vendor advisories,current,YYYY-MM-DD,no,YYYY-MM-DD,"MIRAGE pilot edge - see ../mirage-integration.md"
