@@ -8,6 +8,17 @@ Built entirely from public threat intel (CISA advisories, MITRE ATT&CK, publishe
 
 > Honest premise: no shield is absolute. BASTION assumes any single layer can fail and engineers the next layer to catch it.
 
+## Quickstart (install and verify)
+
+```sh
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+python3 testing/verify_detections.py
+python3 integrations/env_probe.py
+python3 integrations/siem_export.py --profile ecs > bastion-ecs-rules.json
+python3 testing/mock_attack.py --scenario full
+```
+
 ## What's inside
 
 | Component | Path | Purpose |

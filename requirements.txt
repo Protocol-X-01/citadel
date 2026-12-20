@@ -1,0 +1,4 @@
+boto3>=1.40.0
+pyyaml>=6.0
+pysigma>=2.1.0
+yara-python>=4.5.0

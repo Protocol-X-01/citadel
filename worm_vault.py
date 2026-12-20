@@ -83,16 +83,18 @@ class S3WormVault:
         self.verify_object_lock_enabled()
         retain_until = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
         manifest: dict[str, str] = {}
-        for p in sorted(estate_dir.iterdir()):
-            if not p.is_file():
+        clean_prefix = prefix.strip("/")
+        for p in sorted(estate_dir.rglob("*")):
+            if not p.is_file() or p.is_symlink():
                 continue
+            rel = p.relative_to(estate_dir).as_posix()
             raw = p.read_bytes()
             sha_hex = hashlib.sha256(raw).hexdigest()
             sha_b64 = base64.b64encode(hashlib.sha256(raw).digest()).decode("ascii")
-            manifest[p.name] = sha_hex
+            manifest[rel] = sha_hex
             self.client.put_object(
                 Bucket=self.bucket,
-                Key=f"{prefix}/{p.name}",
+                Key=f"{clean_prefix}/{rel}",
                 Body=raw,
                 ChecksumSHA256=sha_b64,
                 ObjectLockMode=self.mode,
@@ -102,7 +104,7 @@ class S3WormVault:
         manifest_b64 = base64.b64encode(hashlib.sha256(manifest_bytes).digest()).decode("ascii")
         self.client.put_object(
             Bucket=self.bucket,
-            Key=f"{prefix}/_manifest.sha256.json",
+            Key=f"{clean_prefix}/_manifest.sha256.json",
             Body=manifest_bytes,
             ChecksumSHA256=manifest_b64,
             ObjectLockMode=self.mode,
@@ -120,18 +122,26 @@ class S3WormVault:
             return code in ("AccessDenied", "ObjectLocked", "403")
 
     def restore_snapshot(self, prefix: str, target_dir: Path) -> tuple[int, int]:
-        manifest_obj = self.client.get_object(Bucket=self.bucket, Key=f"{prefix}/_manifest.sha256.json")
+        clean_prefix = prefix.strip("/")
+        manifest_obj = self.client.get_object(Bucket=self.bucket, Key=f"{clean_prefix}/_manifest.sha256.json")
         manifest: dict[str, str] = json.loads(manifest_obj["Body"].read().decode("utf-8"))
-        for p in target_dir.iterdir():
+        target_root = target_dir.resolve()
+        target_root.mkdir(parents=True, exist_ok=True)
+        for p in target_root.rglob("*"):
             if p.is_file():
                 p.unlink()
         verified = 0
-        for name, expected_sha in manifest.items():
-            obj = self.client.get_object(Bucket=self.bucket, Key=f"{prefix}/{name}")
+        for rel_name, expected_sha in manifest.items():
+            dest = (target_root / rel_name).resolve()
+            if dest == target_root or target_root not in dest.parents:
+                raise ValueError(f"Unsafe manifest path rejected: {rel_name!r}")
+            obj = self.client.get_object(Bucket=self.bucket, Key=f"{clean_prefix}/{rel_name}")
             data = obj["Body"].read()
-            if hashlib.sha256(data).hexdigest() == expected_sha:
-                (target_dir / name).write_bytes(data)
-                verified += 1
+            if hashlib.sha256(data).hexdigest() != expected_sha:
+                raise RuntimeError(f"SHA-256 verification failed for {rel_name!r}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            verified += 1
         return verified, len(manifest)
 
 
@@ -243,3 +253,78 @@ class LocalS3WormServer:
     def __exit__(self, *args):
         self._server.shutdown()
         self._server.server_close()
+
+
+def _run_self_test() -> int:
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="citadel-worm-cli-") as tmp:
+        base = Path(tmp)
+        src = base / "src"
+        (src / "nested").mkdir(parents=True)
+        (src / "a.txt").write_text("alpha")
+        (src / "nested" / "b.txt").write_text("beta")
+        with LocalS3WormServer(bucket="citadel-self-test") as srv:
+            cfg = WormConfig(
+                bucket="citadel-self-test",
+                endpoint_url=srv.endpoint_url,
+                mode="GOVERNANCE",
+                retain_days=7,
+                access_key="test",
+                secret_key="test-secret",
+            )
+            vault = S3WormVault(make_s3_client(cfg), cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
+            manifest = vault.upload_snapshot(src, "snap-1")
+            assert len(manifest) == 2
+            assert vault.attempt_locked_delete("snap-1/a.txt")
+            dst = base / "dst"
+            verified, expected = vault.restore_snapshot("snap-1", dst)
+            assert verified == expected == 2
+            assert (dst / "nested" / "b.txt").read_text() == "beta"
+    print("[PASS] worm_vault self-test verified Object Lock, delete rejection, and nested SHA-256 restore")
+    return 0
+
+
+def main() -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test", action="store_true", help="Run offline S3 Object Lock verification")
+    sub = parser.add_subparsers(dest="command")
+
+    sub.add_parser("verify-bucket", help="Verify CITADEL_S3_BUCKET has Object Lock enabled")
+
+    p_bak = sub.add_parser("backup", help="Upload a SHA-256 verified snapshot with Object Lock")
+    p_bak.add_argument("--source", type=Path, required=True)
+    p_bak.add_argument("--prefix", required=True)
+
+    p_res = sub.add_parser("restore", help="Restore and SHA-256 verify a snapshot")
+    p_res.add_argument("--prefix", required=True)
+    p_res.add_argument("--dest", type=Path, required=True)
+
+    args = parser.parse_args()
+    if args.self_test:
+        return _run_self_test()
+    if not args.command:
+        parser.print_help()
+        return 2
+
+    cfg = WormConfig.from_env()
+    vault = S3WormVault(make_s3_client(cfg), cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
+    if args.command == "verify-bucket":
+        vault.verify_object_lock_enabled()
+        print(f"OK: bucket {cfg.bucket!r} has ObjectLockEnabled=Enabled")
+        return 0
+    if args.command == "backup":
+        manifest = vault.upload_snapshot(args.source, args.prefix)
+        print(f"Backed up {len(manifest)} file(s) to s3://{cfg.bucket}/{args.prefix.strip('/')} ({cfg.mode}, {cfg.retain_days}d)")
+        return 0
+    if args.command == "restore":
+        verified, expected = vault.restore_snapshot(args.prefix, args.dest)
+        print(f"Restored and SHA-256 verified {verified}/{expected} file(s) into {args.dest}")
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
