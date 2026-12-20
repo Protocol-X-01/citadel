@@ -1,1 +1,36 @@
-title: Defense Evasion — Known Anti-EDR / Disabler Tools\nid: 8f2a6c1e-4b7d-4e2a-9c11-888888888888\nstatus: test\ndescription: Detects execution of known defense evasion / security-tool disabler binaries observed in ransomware intrusions (MITRE T1562). These are legitimate admin tools abused to disable EDR/AV — alert on unexpected use, tune by signer and change window.\nreferences:\n    - https://attack.mitre.org/techniques/T1562/\nauthor: BASTION\ndate: 2026-12-19\ntags:\n    - attack.defense_evasion\n    - attack.t1562\nlogsource:\n    category: process_creation\n    product: windows\ndetection:\n    selection:\n        Image|contains:\n            - '\\PowerTool.exe'\n            - '\\ProcessHacker.exe'\n            - '\\PCHunter.exe'\n            - '\\TDSSKiller.exe'\n            - '\\GMER.exe'\n            - '\\EDRSandBlast.exe'\n            - '\\Defender Control.exe'\n            - '\\Process Explorer.exe'\n            - '\\s4killer.exe'\n            - '\\Reaper.exe'\n            - '\\RealBlindingEDR.exe'\n            - '\\NSudo.exe'\n            - '\\Eraser.exe'\n            - '\\FileShredder.exe'\n    condition: selection\nlevel: critical\nfalsepositives:\n    - Authorized admin/security tooling — allowlist by signer, source host, and change window.\n    - Some tools (Process Explorer, TDSSKiller) have legitimate troubleshooting use.\n
+title: Defense Evasion — Known Anti-EDR / Disabler Tools
+id: 8f2a6c1e-4b7d-4e2a-9c11-888888888888
+status: test
+description: Detects execution of known defense evasion / security-tool disabler binaries observed in ransomware intrusions (MITRE T1562). These are legitimate admin tools abused to disable EDR/AV — alert on unexpected use, tune by signer and change window.
+references:
+    - https://attack.mitre.org/techniques/T1562/
+author: BASTION
+date: 2026-12-19
+tags:
+    - attack.defense_evasion
+    - attack.t1562
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        Image|contains:
+            - '\\PowerTool.exe'
+            - '\\ProcessHacker.exe'
+            - '\\PCHunter.exe'
+            - '\\TDSSKiller.exe'
+            - '\\GMER.exe'
+            - '\\EDRSandBlast.exe'
+            - '\\Defender Control.exe'
+            - '\\Process Explorer.exe'
+            - '\\s4killer.exe'
+            - '\\Reaper.exe'
+            - '\\RealBlindingEDR.exe'
+            - '\\NSudo.exe'
+            - '\\Eraser.exe'
+            - '\\FileShredder.exe'
+    condition: selection
+level: critical
+falsepositives:
+    - Authorized admin/security tooling — allowlist by signer, source host, and change window.
+    - Some tools (Process Explorer, TDSSKiller) have legitimate troubleshooting use.

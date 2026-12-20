@@ -1,5 +1,7 @@
 # BASTION — Ransomware Shield
 
+![BASTION](assets/bastion-hero.png)
+
 **BASTION** is a layered ransomware-defense project: a full architecture blueprint plus a deployable detection pack, audit tooling, and response playbooks — designed to stop both encryption ("paralysis") and theft ("exfiltration"), and to recover in hours.
 
 Built entirely from public threat intel (CISA advisories, MITRE ATT&CK, published malware analysis, exploited-CVE history). **No live malware is collected, stored, or run** — detections target behavior, not samples.
@@ -39,13 +41,13 @@ MIRAGE (`~/MIRAGE`) is a separate Protocol-X project — a Go/NGINX defensive de
 
 ## Status & roadmap
 
-- **v1.2.1 (this release):** v1.1.0 (enterprise layer) plus the mock-attack test harness with three scenarios — `full` (7/7 detections, hashes unchanged), `benign` (zero false positives), `slow` (documented under-threshold limit) — all verified passing on this host; MIRAGE's Go suite also green (its Docker loopback suites require docker-group access). Enterprise-ready bar: Maturity Level 3 sustained two quarters (see enterprise metrics).
+- **Current detection pack:** 10 Sigma rules plus YARA and Suricata rules. The local harness checks sample detections and dummy-file integrity. Validate the installed rules with the telemetry and detection tools used in your environment. The enterprise readiness target is Maturity Level 3 sustained for two quarters (see enterprise metrics).
 - **Next:** shadow-mode detections in a real environment → tune false positives → MIRAGE enforcement pilot. Offensive-model assistance (controlled adversary emulation in an isolated lab, per the blueprint's Tier rules) is planned as a follow-up improvement loop, not part of v1.0.0.
 
 ## Copyright
 
 ![Copyright](assets/copyright.svg)
 
-Copyright 2026 Protocol-X. All rights reserved.
+Copyright 2026 Protocol-X.
 
-No license is granted to use, copy, modify, or distribute this software or any part of it without a separate written agreement from Protocol-X.
+You may use this project free of charge. Copying the code, modifying the project, redistributing it, sublicensing it, or selling copies requires prior written permission from Protocol-X. See the [license terms](LICENSE).

@@ -1,1 +1,30 @@
-title: Exfiltration — Known Data Exfiltration Tools\nid: 8f2a6c1e-4b7d-4e2a-9c11-999999999999\nstatus: test\ndescription: Detects execution of known data exfiltration tools observed in ransomware intrusions (MITRE T1567). Ransomware gangs steal before they encrypt — seeing these tools outside of approved backup workflows is a high-signal alert.\nreferences:\n    - https://attack.mitre.org/techniques/T1567/\nauthor: BASTION\ndate: 2026-12-19\ntags:\n    - attack.exfiltration\n    - attack.t1567\nlogsource:\n    category: process_creation\n    product: windows\ndetection:\n    selection:\n        Image|contains:\n            - '\\rclone.exe'\n            - '\\FileZilla.exe'\n            - '\\WinSCP.exe'\n            - '\\MEGAcmd.exe'\n            - '\\AZCopy.exe'\n            - '\\Dropbox.exe'\n            - '\\s5cmd.exe'\n            - '\\Cyberduck.exe'\n    condition: selection\nlevel: high\nfalsepositives:\n    - Approved backup/sync workflows — allowlist by signer, source host, and destination.\n    - Developers may use some of these tools legitimately — tune by user and host.\n
+title: Exfiltration — Known Data Exfiltration Tools
+id: 8f2a6c1e-4b7d-4e2a-9c11-999999999999
+status: test
+description: Detects execution of known data exfiltration tools observed in ransomware intrusions (MITRE T1567). Ransomware gangs steal before they encrypt — seeing these tools outside of approved backup workflows is a high-signal alert.
+references:
+    - https://attack.mitre.org/techniques/T1567/
+author: BASTION
+date: 2026-12-19
+tags:
+    - attack.exfiltration
+    - attack.t1567
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        Image|contains:
+            - '\\rclone.exe'
+            - '\\FileZilla.exe'
+            - '\\WinSCP.exe'
+            - '\\MEGAcmd.exe'
+            - '\\AZCopy.exe'
+            - '\\Dropbox.exe'
+            - '\\s5cmd.exe'
+            - '\\Cyberduck.exe'
+    condition: selection
+level: high
+falsepositives:
+    - Approved backup/sync workflows — allowlist by signer, source host, and destination.
+    - Developers may use some of these tools legitimately — tune by user and host.

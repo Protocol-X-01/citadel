@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CITADEL locksmith test — BASTION x MIRAGE combined scenario, zero malware.
 
-Two runs against a dummy estate in an isolated /tmp sandbox:
+Three scenarios run against dummy files in separate temporary sandboxes:
 
   early   Sinkhole in time: C2 beacons are redirected to a loopback
           sinkhole/tarpit (BASTION egress + MIRAGE-style edge deception).
@@ -31,7 +31,7 @@ production. The scramble exists only to prove destruction + restoration.
 Optionally (when ~/MIRAGE is present) runs MIRAGE's Sentinel Go tests as
 the edge-deception integration check; skips cleanly when MIRAGE is absent.
 
-Usage: python3 locksmith.py [--scenario early|late|combined] [--skip-mirage]
+Usage: python3 locksmith.py [--scenario all|early|late|combined] [--skip-mirage]
 """
 
 import argparse
@@ -39,6 +39,7 @@ import hashlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -46,7 +47,6 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path("/tmp/opencode/citadel-test")
 LOCK_SUFFIX = ".citadel-locked"
 MARKER = "LOCKED_BY_SIMULATION.txt"
 KEY = 0x5A  # simulator-only; used to scramble/unscramble TEST dummies on purpose
@@ -64,13 +64,17 @@ class MockServer(BaseHTTPRequestHandler):
 
     def _handle(self):
         started = time.time()
-        if type(self).tarpit:
+        contained = type(self).tarpit
+        if contained:
             self._tarpit()
-        length = int(self.headers.get("Content-Length", 0))
-        if length:
-            self.rfile.read(length)
+        else:
+            length = int(self.headers.get("Content-Length", 0))
+            if length:
+                self.rfile.read(length)
         hits.append({"path": self.path, "method": self.command,
                      "delay_s": round(time.time() - started, 2)})
+        if contained:
+            return
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"ok")
@@ -248,7 +252,7 @@ def run_early_phase(base_url, estate, manifest):
     return results
 
 
-def run_late_phase(base_url, estate, manifest):
+def run_late_phase(base_url, estate, manifest, vault):
     """Sinkhole too late: beacon reaches attacker, lock applies, recover."""
     contacted = beacon(base_url)
     locked = apply_imitation_lock(estate)
@@ -264,6 +268,7 @@ def run_late_phase(base_url, estate, manifest):
         {"type": "service_stop",
          "simulated_command": "sc stop vss (NOT EXECUTED)"},
     ]
+    telemetry.extend({"type": "beacon"} for _ in range(contacted))
     for i in range(8):
         telemetry.append({"type": "dns_query",
                           "qname": ("a" * 48) + f"{i}.simulated.invalid",
@@ -280,7 +285,7 @@ def run_late_phase(base_url, estate, manifest):
         if restored.exists():
             restored.chmod(0o644)
             restored.unlink()
-        shutil.copyfile(Path("/tmp/opencode/citadel-test/immutable-vault") / name_, restored)
+        shutil.copyfile(vault / name_, restored)
     restore_s = time.time() - t0
     _, intact_after = detect(estate, manifest)
     scrambled_proof = len(locked) == len(manifest)
@@ -292,8 +297,10 @@ def run_late_phase(base_url, estate, manifest):
     print(f"[late] locksmith restore: {intact_after}/{len(manifest)} hashes "
           f"match, {restore_s:.2f}s, key NOT used, payment NOT made")
 
-    verdict_ok = (len(alerts) >= 7 and intact_after == len(manifest)
-                  and scrambled_proof)
+    expected_techniques = {"T1486", "T1071", "T1490", "T1003.001", "T1021", "T1562", "T1489"}
+    observed_techniques = {alert.split("]", 1)[0][1:] for alert in alerts}
+    verdict_ok = (expected_techniques <= observed_techniques
+                  and intact_after == len(manifest) and scrambled_proof)
     print("[late] VERDICT:",
           "RECOVERED via immutable backup (locksmith path)"
           if verdict_ok else "FAIL")
@@ -301,13 +308,15 @@ def run_late_phase(base_url, estate, manifest):
 
 
 def run_scenario(name):
+    with tempfile.TemporaryDirectory(prefix="citadel-test-") as sandbox:
+        return run_scenario_in_sandbox(name, Path(sandbox))
+
+
+def run_scenario_in_sandbox(name, sandbox):
     global hits
     hits = []
-    if ROOT.exists():
-        shutil.rmtree(ROOT)
-    ROOT.mkdir(parents=True)
-    estate, manifest = build_estate(ROOT)
-    vault = take_snapshot(estate, ROOT, manifest)
+    estate, manifest = build_estate(sandbox)
+    vault = take_snapshot(estate, sandbox, manifest)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), MockServer)
     port = server.server_address[1]
@@ -323,8 +332,9 @@ def run_scenario(name):
             # Early phase: beacons reach the contained sinkhole (that's the
             # cable-cutter working). Estate must be intact with no lock markers.
             ransomware_alerts = [a for a in alerts if "T1486" in a]
-            verdict_ok = intact == len(manifest) and not ransomware_alerts
-            print(f"[early] tarpit hits={contacted} "
+            verdict_ok = (bool(hits) and contacted == 0
+                          and intact == len(manifest) and not ransomware_alerts)
+            print(f"[early] tarpit hits={len(hits)} successful responses={contacted} "
                   f"avg_delay={statistics_mean():.1f}s intact={intact}/{len(manifest)} "
                   f"alerts={len(alerts)}")
             print("[early] VERDICT:",
@@ -334,13 +344,14 @@ def run_scenario(name):
 
         elif name == "late":
             MockServer.tarpit = False  # sinkhole too late: attacker reachable
-            return run_late_phase(base_url, estate, manifest)[0]
+            return run_late_phase(base_url, estate, manifest, vault)[0]
 
         else:  # combined
             # Phase 1: cable-cutter tarpit — try to contain.
             MockServer.tarpit = True
             MockServer.tarpit_mode = "stall"
             contacted = beacon(base_url)
+            observed_hits = len(hits)
             hits.clear()
 
             if contacted == 0:
@@ -348,31 +359,33 @@ def run_scenario(name):
                 alerts, intact = detect(estate, manifest)
                 print(f"[combined] phase 1 tarpit: {contacted} beacons got "
                       f"through, intact={intact}/{len(manifest)}")
-                print("[combined] VERDICT: CONTAINED — cable-cutter tarpit "
-                      "stopped C2, nothing locked")
-                return True
+                verdict_ok = observed_hits > 0 and intact == len(manifest) and not alerts
+                print("[combined] VERDICT:", "CONTAINED" if verdict_ok else "FAIL")
+                return verdict_ok
 
             # Phase 2: sinkhole bypassed — beacons got through, lock applies.
             MockServer.tarpit = False
             print(f"[combined] phase 1: {contacted} beacon(s) reached the "
                   "mock attacker — tarpit bypassed, proceeding to lock + recover")
-            verdict_ok, contacted_late, n_alerts, intact_after = \
-                run_late_phase(base_url, estate, manifest)
+            verdict_ok, _, n_alerts, _ = run_late_phase(base_url, estate, manifest, vault)
             print(f"[combined] total detections fired: {n_alerts}")
             return verdict_ok
     finally:
         server.shutdown()
-        shutil.rmtree(ROOT, ignore_errors=True)
-        print(f"[{name}] sandbox removed ({time.time()-started_all:.1f}s total)")
+        server.server_close()
+        print(f"[{name}] completed in {time.time()-started_all:.1f}s")
 
 
 def mirage_check(skip):
     mirage = Path.home() / "MIRAGE"
     sentinel = mirage / "internal" / "sentinel"
-    if skip or not sentinel.exists():
-        print("[mirage] skipped (~/MIRAGE not present) — integration is docs + this harness")
-        return True
-    print("[mirage] running Sentinel Go tests (edge-deception integration check)…")
+    if skip:
+        print("[mirage] skipped by request")
+        return None
+    if not sentinel.exists():
+        print("[mirage] skipped (~/MIRAGE not present)")
+        return None
+    print("[mirage] running Sentinel Go unit tests…")
     proc = subprocess.run(["go", "test", "./internal/sentinel/"],
                           cwd=mirage, capture_output=True, text=True, timeout=300)
     ok = proc.returncode == 0
@@ -382,21 +395,22 @@ def mirage_check(skip):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=("early", "late", "combined"),
-                        default="combined")
+    parser.add_argument("--scenario", choices=("all", "early", "late", "combined"),
+                        default="all")
     parser.add_argument("--skip-mirage", action="store_true")
     args = parser.parse_args()
 
     results = {}
-    names = ["early", "late"] if args.scenario == "combined" else [args.scenario]
+    names = ("early", "late", "combined") if args.scenario == "all" else (args.scenario,)
     for n in names:
         results[n] = run_scenario(n)
     results["mirage"] = mirage_check(args.skip_mirage)
 
     print("\n== CITADEL locksmith summary ==")
-    for k, v in results.items():
-        print(f"  {k}: {'PASS' if v else 'FAIL'}")
-    return 0 if all(results.values()) else 1
+    labels = {True: "PASS", False: "FAIL", None: "SKIP"}
+    for name, result in results.items():
+        print(f"  {name}: {labels[result]}")
+    return 1 if False in results.values() else 0
 
 
 if __name__ == "__main__":
