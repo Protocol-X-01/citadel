@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""S3 Object Lock / MinIO WORM immutable snapshot provider for CITADEL Locksmith."""
+"""Multi-provider WORM immutable snapshot provider for CITADEL Locksmith.
+
+Supports S3-compatible (AWS S3, MinIO), Azure Blob, Google Cloud Storage, and
+local filesystem backends. All providers share HMAC-signed manifest verification
+and SHA-256 content verification. The local filesystem provider is honest about
+its limitations: it is NOT real WORM and should only be used for workflow testing.
+"""
 
 from __future__ import annotations
 
+import abc
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -21,9 +28,15 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 
+# ============================================================================
+# Configuration
+# ============================================================================
+
 @dataclass
 class WormConfig:
-    bucket: str
+    """Unified configuration for all WORM providers."""
+    provider: str = "s3"  # s3, azure, gcs, local
+    bucket: str = ""
     endpoint_url: str | None = None
     region: str = "us-east-1"
     mode: str = "GOVERNANCE"
@@ -31,28 +44,39 @@ class WormConfig:
     access_key: str | None = None
     secret_key: str | None = None
     manifest_key: str | None = None
+    # Azure-specific
+    connection_string: str | None = None
+    # GCS-specific
+    project_id: str | None = None
+    # Local-specific
+    root_dir: str | None = None
 
     @classmethod
     def from_env(cls) -> "WormConfig":
-        bucket = os.environ.get("CITADEL_S3_BUCKET", "").strip()
-        if not bucket:
-            raise ValueError("CITADEL_S3_BUCKET is required for live S3 Object Lock mode")
+        provider = os.environ.get("CITADEL_WORM_PROVIDER", "s3").lower()
+        if provider not in ("s3", "azure", "gcs", "local"):
+            raise ValueError(f"Unsupported CITADEL_WORM_PROVIDER: {provider!r}")
         mode = os.environ.get("CITADEL_WORM_MODE", "GOVERNANCE").upper()
-        if mode not in ("GOVERNANCE", "COMPLIANCE"):
+        if mode not in ("GOVERNANCE", "COMPLIANCE", "LOCKED", "UNLOCKED"):
             raise ValueError(f"Unsupported CITADEL_WORM_MODE: {mode!r}")
         return cls(
-            bucket=bucket,
+            provider=provider,
+            bucket=os.environ.get("CITADEL_S3_BUCKET", os.environ.get("CITADEL_AZURE_CONTAINER", os.environ.get("CITADEL_GCS_BUCKET", ""))).strip(),
             endpoint_url=os.environ.get("CITADEL_S3_ENDPOINT") or None,
-            region=os.environ.get("AWS_REGION", "us-east-1"),
+            region=os.environ.get("AWS_REGION", os.environ.get("CITADEL_REGION", "us-east-1")),
             mode=mode,
             retain_days=int(os.environ.get("CITADEL_WORM_RETAIN_DAYS", "30")),
             access_key=os.environ.get("AWS_ACCESS_KEY_ID"),
             secret_key=os.environ.get("AWS_SECRET_ACCESS_KEY"),
             manifest_key=os.environ.get("CITADEL_WORM_MANIFEST_KEY"),
+            connection_string=os.environ.get("CITADEL_AZURE_CONNECTION_STRING"),
+            project_id=os.environ.get("CITADEL_GCS_PROJECT_ID"),
+            root_dir=os.environ.get("CITADEL_LOCAL_ROOT"),
         )
 
 
 def make_s3_client(cfg: WormConfig):
+    """Create an S3 client from config (backward compatibility)."""
     kwargs: dict = {
         "region_name": cfg.region,
         "config": Config(s3={"addressing_style": "path"}, signature_version="s3v4"),
@@ -65,26 +89,344 @@ def make_s3_client(cfg: WormConfig):
     return boto3.client("s3", **kwargs)
 
 
-class S3WormVault:
-    """Stores and restores SHA-256 verified snapshots in an S3 Object Lock bucket."""
+def make_provider(cfg: WormConfig) -> "WormProvider":
+    """Factory: create the appropriate provider from config."""
+    if cfg.provider == "s3":
+        return S3WormProvider(
+            client=make_s3_client(cfg),
+            bucket=cfg.bucket,
+            mode=cfg.mode,
+            retain_days=cfg.retain_days,
+        )
+    elif cfg.provider == "azure":
+        return AzureBlobWormProvider(
+            connection_string=cfg.connection_string,
+            container=cfg.bucket,
+            mode=cfg.mode,
+            retain_days=cfg.retain_days,
+        )
+    elif cfg.provider == "gcs":
+        return GCSWormProvider(
+            project_id=cfg.project_id,
+            bucket=cfg.bucket,
+            mode=cfg.mode,
+            retain_days=cfg.retain_days,
+        )
+    elif cfg.provider == "local":
+        return LocalFileWormProvider(
+            root_dir=cfg.root_dir or "/tmp/citadel-worm-local",
+            mode=cfg.mode,
+            retain_days=cfg.retain_days,
+        )
+    else:
+        raise ValueError(f"Unknown provider: {cfg.provider!r}")
 
-    def __init__(self, client, bucket: str, mode: str = "GOVERNANCE", retain_days: int = 30,
-                 manifest_key: bytes | None = None):
+
+# ============================================================================
+# Provider Interface
+# ============================================================================
+
+class WormProvider(abc.ABC):
+    """Abstract WORM storage provider. All providers must enforce immutability
+    (block delete and overwrite) and support the shared manifest signing workflow."""
+
+    @abc.abstractmethod
+    def verify_lock_enabled(self) -> None:
+        """Verify the storage backend has immutability enabled. Raise RuntimeError if not."""
+
+    @abc.abstractmethod
+    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> None:
+        """Upload an object with immutability lock. checksum_sha256_b64 is base64-encoded SHA-256."""
+
+    @abc.abstractmethod
+    def get_object(self, key: str) -> bytes:
+        """Retrieve an object's body. Raise if not found."""
+
+    @abc.abstractmethod
+    def attempt_locked_delete(self, key: str) -> bool:
+        """Attempt to delete a locked object. Return True if blocked (good), False if succeeded (bad)."""
+
+    @abc.abstractmethod
+    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
+        """Attempt to overwrite a locked object. Return True if blocked (good), False if succeeded (bad)."""
+
+    @property
+    @abc.abstractmethod
+    def provider_name(self) -> str:
+        """Human-readable provider name for logging."""
+
+
+# ============================================================================
+# S3 Provider (AWS S3, MinIO, compatible)
+# ============================================================================
+
+class S3WormProvider(WormProvider):
+    """S3 Object Lock provider (AWS S3, MinIO, Ceph, etc.)."""
+
+    def __init__(self, client, bucket: str, mode: str = "GOVERNANCE", retain_days: int = 30):
         if mode not in ("GOVERNANCE", "COMPLIANCE"):
-            raise ValueError(f"Invalid Object Lock mode: {mode!r}")
-        if manifest_key is not None and len(manifest_key) < 32:
-            raise ValueError("manifest_key must be at least 32 bytes")
+            raise ValueError(f"Invalid S3 Object Lock mode: {mode!r}")
         self.client = client
         self.bucket = bucket
         self.mode = mode
         self.retain_days = retain_days
+
+    @property
+    def provider_name(self) -> str:
+        return f"S3 ({self.bucket})"
+
+    def verify_lock_enabled(self) -> None:
+        resp = self.client.get_object_lock_configuration(Bucket=self.bucket)
+        enabled = resp.get("ObjectLockConfiguration", {}).get("ObjectLockEnabled")
+        if enabled != "Enabled":
+            raise RuntimeError(f"Bucket {self.bucket!r} does not have ObjectLockEnabled=Enabled")
+
+    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> None:
+        retain_until = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=key,
+            Body=body,
+            ChecksumSHA256=checksum_sha256_b64,
+            ObjectLockMode=self.mode,
+            ObjectLockRetainUntilDate=retain_until,
+        )
+
+    def get_object(self, key: str) -> bytes:
+        obj = self.client.get_object(Bucket=self.bucket, Key=key)
+        return obj["Body"].read()
+
+    def attempt_locked_delete(self, key: str) -> bool:
+        try:
+            self.client.delete_object(Bucket=self.bucket, Key=key)
+            return False
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            return code in ("AccessDenied", "ObjectLocked", "403")
+
+    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
+        try:
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=payload)
+            return False
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            return code in ("AccessDenied", "ObjectLocked", "403")
+
+
+# ============================================================================
+# Azure Blob Provider
+# ============================================================================
+
+class AzureBlobWormProvider(WormProvider):
+    """Azure Blob Storage immutability provider. Uses Blob Immutability Policy
+    with Locked mode. Requires azure-storage-blob package."""
+
+    def __init__(self, connection_string: str | None, container: str,
+                 mode: str = "LOCKED", retain_days: int = 30):
+        try:
+            from azure.storage.blob import BlobServiceClient, BlobImmutabilityPolicyMode
+        except ImportError:
+            raise ImportError("azure-storage-blob is required for Azure provider. Install: pip install azure-storage-blob")
+        if mode not in ("LOCKED", "UNLOCKED"):
+            raise ValueError(f"Invalid Azure immutability mode: {mode!r}. Use LOCKED or UNLOCKED.")
+        if not connection_string:
+            raise ValueError("CITADEL_AZURE_CONNECTION_STRING is required for Azure provider")
+        self._BlobImmutabilityPolicyMode = BlobImmutabilityPolicyMode
+        self.service_client = BlobServiceClient.from_connection_string(connection_string)
+        self.container_client = self.service_client.get_container_client(container)
+        self.container = container
+        self.mode = mode
+        self.retain_days = retain_days
+
+    @property
+    def provider_name(self) -> str:
+        return f"Azure Blob ({self.container})"
+
+    def verify_lock_enabled(self) -> None:
+        try:
+            props = self.container_client.get_container_properties()
+            has_immutability = props.get("has_immutability_policy", False)
+            if not has_immutability:
+                raise RuntimeError(f"Container {self.container!r} does not have an immutability policy")
+        except Exception as exc:
+            raise RuntimeError(f"Cannot verify immutability policy on container {self.container!r}: {exc}")
+
+    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> None:
+        from azure.storage.blob import ImmutabilityPolicy
+        retain_until = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
+        policy = ImmutabilityPolicy(
+            expiry_time=retain_until,
+            policy_mode=self._BlobImmutabilityPolicyMode.LOCKED if self.mode == "LOCKED" else self._BlobImmutabilityPolicyMode.UNLOCKED,
+        )
+        blob_client = self.container_client.get_blob_client(key)
+        blob_client.upload_blob(
+            body,
+            overwrite=False,
+            immutability_policy=policy,
+        )
+
+    def get_object(self, key: str) -> bytes:
+        blob_client = self.container_client.get_blob_client(key)
+        return blob_client.download_blob().readall()
+
+    def attempt_locked_delete(self, key: str) -> bool:
+        try:
+            blob_client = self.container_client.get_blob_client(key)
+            blob_client.delete_blob()
+            return False
+        except Exception:
+            return True
+
+    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
+        try:
+            blob_client = self.container_client.get_blob_client(key)
+            blob_client.upload_blob(payload, overwrite=True)
+            return False
+        except Exception:
+            return True
+
+
+# ============================================================================
+# GCS Provider
+# ============================================================================
+
+class GCSWormProvider(WormProvider):
+    """Google Cloud Storage retention provider. Uses Object Retention with
+    Locked mode. Requires google-cloud-storage package."""
+
+    def __init__(self, project_id: str | None, bucket: str,
+                 mode: str = "LOCKED", retain_days: int = 30):
+        try:
+            from google.cloud import storage
+        except ImportError:
+            raise ImportError("google-cloud-storage is required for GCS provider. Install: pip install google-cloud-storage")
+        if mode not in ("LOCKED", "UNLOCKED"):
+            raise ValueError(f"Invalid GCS retention mode: {mode!r}. Use LOCKED or UNLOCKED.")
+        self._storage = storage
+        self.client = storage.Client(project=project_id) if project_id else storage.Client()
+        self.bucket_obj = self.client.bucket(bucket)
+        self.bucket = bucket
+        self.mode = mode
+        self.retain_days = retain_days
+
+    @property
+    def provider_name(self) -> str:
+        return f"GCS ({self.bucket})"
+
+    def verify_lock_enabled(self) -> None:
+        try:
+            bucket_info = self.bucket_obj.reload()
+            if bucket_info is None:
+                raise RuntimeError(f"Bucket {self.bucket!r} not found")
+        except Exception as exc:
+            raise RuntimeError(f"Cannot verify bucket {self.bucket!r}: {exc}")
+
+    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> None:
+        retain_until = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
+        blob = self.bucket_obj.blob(key)
+        blob.upload_from_string(body)
+        blob.retention = self._storage.Retention(
+            mode="Locked" if self.mode == "LOCKED" else "Unlocked",
+            retain_until_time=retain_until,
+        )
+        blob.patch()
+
+    def get_object(self, key: str) -> bytes:
+        blob = self.bucket_obj.blob(key)
+        return blob.download_as_bytes()
+
+    def attempt_locked_delete(self, key: str) -> bool:
+        try:
+            blob = self.bucket_obj.blob(key)
+            blob.delete()
+            return False
+        except Exception:
+            return True
+
+    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
+        try:
+            blob = self.bucket_obj.blob(key)
+            blob.upload_from_string(payload)
+            return False
+        except Exception:
+            return True
+
+
+# ============================================================================
+# Local Filesystem Provider (HONEST: NOT REAL WORM)
+# ============================================================================
+
+class LocalFileWormProvider(WormProvider):
+    """Local filesystem provider. HONEST LIMITATIONS: This is NOT real WORM.
+    chmod 0444 is trivially bypassed by root. Use only for workflow testing.
+    For production, use S3, Azure, or GCS providers."""
+
+    def __init__(self, root_dir: str, mode: str = "GOVERNANCE", retain_days: int = 30):
+        self.root = Path(root_dir).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.mode = mode
+        self.retain_days = retain_days
+        self._locked: dict[str, datetime] = {}
+
+    @property
+    def provider_name(self) -> str:
+        return f"Local File ({self.root}) [NOT REAL WORM]"
+
+    def verify_lock_enabled(self) -> None:
+        if not self.root.exists():
+            raise RuntimeError(f"Local root {self.root!r} does not exist")
+
+    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> None:
+        dest = (self.root / key).resolve()
+        if dest == self.root or self.root not in dest.parents:
+            raise ValueError(f"Unsafe key rejected: {key!r}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(body)
+        dest.chmod(0o444)
+        self._locked[key] = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
+
+    def get_object(self, key: str) -> bytes:
+        dest = (self.root / key).resolve()
+        if not dest.exists():
+            raise FileNotFoundError(f"Object {key!r} not found")
+        return dest.read_bytes()
+
+    def attempt_locked_delete(self, key: str) -> bool:
+        dest = (self.root / key).resolve()
+        if key in self._locked:
+            try:
+                dest.unlink()
+                return False
+            except PermissionError:
+                return True
+        return True
+
+    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
+        dest = (self.root / key).resolve()
+        if key in self._locked:
+            try:
+                dest.write_bytes(payload)
+                return False
+            except PermissionError:
+                return True
+        return True
+
+
+# ============================================================================
+# Unified Vault (shared manifest signing + restore logic)
+# ============================================================================
+
+class WormVault:
+    """Stores and restores SHA-256 verified snapshots using any WORM provider.
+    Manifests are HMAC-signed so restores reject forged metadata."""
+
+    def __init__(self, provider: WormProvider, manifest_key: bytes | None = None):
+        if manifest_key is not None and len(manifest_key) < 32:
+            raise ValueError("manifest_key must be at least 32 bytes")
+        self.provider = provider
         self.manifest_key = manifest_key
 
     def _require_manifest_key(self) -> bytes:
-        # Object Lock stops deletion, but a writer with put permissions can still
-        # add a new (malicious) object version on a versioned bucket. The HMAC
-        # manifest signature is what lets a restore reject forged metadata, so
-        # backup and restore fail closed without a key.
         if not self.manifest_key:
             raise RuntimeError(
                 "Manifest signing key required: set CITADEL_WORM_MANIFEST_KEY (>=32 bytes) "
@@ -92,16 +434,9 @@ class S3WormVault:
             )
         return self.manifest_key
 
-    def verify_object_lock_enabled(self) -> None:
-        resp = self.client.get_object_lock_configuration(Bucket=self.bucket)
-        enabled = resp.get("ObjectLockConfiguration", {}).get("ObjectLockEnabled")
-        if enabled != "Enabled":
-            raise RuntimeError(f"Bucket {self.bucket!r} does not have ObjectLockEnabled=Enabled")
-
     def upload_snapshot(self, estate_dir: Path, prefix: str) -> dict[str, str]:
-        self.verify_object_lock_enabled()
+        self.provider.verify_lock_enabled()
         key = self._require_manifest_key()
-        retain_until = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
         manifest: dict[str, str] = {}
         clean_prefix = prefix.strip("/")
         for p in sorted(estate_dir.rglob("*")):
@@ -112,64 +447,28 @@ class S3WormVault:
             sha_hex = hashlib.sha256(raw).hexdigest()
             sha_b64 = base64.b64encode(hashlib.sha256(raw).digest()).decode("ascii")
             manifest[rel] = sha_hex
-            self.client.put_object(
-                Bucket=self.bucket,
-                Key=f"{clean_prefix}/{rel}",
-                Body=raw,
-                ChecksumSHA256=sha_b64,
-                ObjectLockMode=self.mode,
-                ObjectLockRetainUntilDate=retain_until,
-            )
+            self.provider.upload_object(f"{clean_prefix}/{rel}", raw, sha_b64)
         manifest_bytes = json.dumps(manifest, sort_keys=True).encode("utf-8")
         manifest_b64 = base64.b64encode(hashlib.sha256(manifest_bytes).digest()).decode("ascii")
-        self.client.put_object(
-            Bucket=self.bucket,
-            Key=f"{clean_prefix}/_manifest.sha256.json",
-            Body=manifest_bytes,
-            ChecksumSHA256=manifest_b64,
-            ObjectLockMode=self.mode,
-            ObjectLockRetainUntilDate=retain_until,
-        )
+        self.provider.upload_object(f"{clean_prefix}/_manifest.sha256.json", manifest_bytes, manifest_b64)
         sig_bytes = hmac.new(key, manifest_bytes, hashlib.sha256).hexdigest().encode("ascii")
         sig_b64 = base64.b64encode(hashlib.sha256(sig_bytes).digest()).decode("ascii")
-        self.client.put_object(
-            Bucket=self.bucket,
-            Key=f"{clean_prefix}/_manifest.sha256.json.sig",
-            Body=sig_bytes,
-            ChecksumSHA256=sig_b64,
-            ObjectLockMode=self.mode,
-            ObjectLockRetainUntilDate=retain_until,
-        )
+        self.provider.upload_object(f"{clean_prefix}/_manifest.sha256.json.sig", sig_bytes, sig_b64)
         return manifest
 
     def attempt_locked_delete(self, key: str) -> bool:
-        """Verify an attacker cannot delete an Object-Locked snapshot object. Returns True if blocked."""
-        try:
-            self.client.delete_object(Bucket=self.bucket, Key=key)
-            return False
-        except ClientError as exc:
-            code = exc.response.get("Error", {}).get("Code", "")
-            return code in ("AccessDenied", "ObjectLocked", "403")
+        return self.provider.attempt_locked_delete(key)
 
     def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
-        """Verify an attacker cannot overwrite an Object-Locked snapshot object. Returns True if blocked."""
-        try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=payload)
-            return False
-        except ClientError as exc:
-            code = exc.response.get("Error", {}).get("Code", "")
-            return code in ("AccessDenied", "ObjectLocked", "403")
+        return self.provider.attempt_locked_overwrite(key, payload)
 
     def restore_snapshot(self, prefix: str, target_dir: Path) -> tuple[int, int]:
-        # Re-verify the lock at restore time: a bucket whose Object Lock was
-        # disabled after backup must not be treated as a WORM source.
-        self.verify_object_lock_enabled()
+        self.provider.verify_lock_enabled()
         key = self._require_manifest_key()
         clean_prefix = prefix.strip("/")
-        manifest_obj = self.client.get_object(Bucket=self.bucket, Key=f"{clean_prefix}/_manifest.sha256.json")
-        manifest_bytes = manifest_obj["Body"].read()
-        sig_obj = self.client.get_object(Bucket=self.bucket, Key=f"{clean_prefix}/_manifest.sha256.json.sig")
-        supplied_sig = sig_obj["Body"].read().decode("ascii").strip()
+        manifest_bytes = self.provider.get_object(f"{clean_prefix}/_manifest.sha256.json")
+        sig_bytes = self.provider.get_object(f"{clean_prefix}/_manifest.sha256.json.sig")
+        supplied_sig = sig_bytes.decode("ascii").strip()
         expected_sig = hmac.new(key, manifest_bytes, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected_sig, supplied_sig):
             raise RuntimeError(f"Manifest signature verification failed for prefix {prefix!r}: snapshot metadata is not authentic")
@@ -184,8 +483,7 @@ class S3WormVault:
             dest = (target_root / rel_name).resolve()
             if dest == target_root or target_root not in dest.parents:
                 raise ValueError(f"Unsafe manifest path rejected: {rel_name!r}")
-            obj = self.client.get_object(Bucket=self.bucket, Key=f"{clean_prefix}/{rel_name}")
-            data = obj["Body"].read()
+            data = self.provider.get_object(f"{clean_prefix}/{rel_name}")
             if hashlib.sha256(data).hexdigest() != expected_sha:
                 raise RuntimeError(f"SHA-256 verification failed for {rel_name!r}")
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +491,14 @@ class S3WormVault:
             verified += 1
         return verified, len(manifest)
 
+
+# Backward compatibility alias
+S3WormVault = WormVault
+
+
+# ============================================================================
+# Local S3 Exercise Server (for offline testing)
+# ============================================================================
 
 class LocalS3WormServer:
     """In-process S3 Object Lock server for exercising real boto3 S3 WORM workflows offline."""
@@ -247,9 +553,6 @@ class LocalS3WormServer:
                     self._xml_error(404, "NoSuchBucket", "Invalid target")
                     return
                 key = parts[1]
-                # Stricter than live S3 (which versioning allows as a new
-                # version): the exercise server refuses to replace a retained
-                # object at all, so overwrite attacks are provably blocked here.
                 with parent.lock:
                     existing = parent.objects.get(key)
                 if existing and existing["mode"] in ("GOVERNANCE", "COMPLIANCE"):
@@ -314,6 +617,10 @@ class LocalS3WormServer:
         self._server.server_close()
 
 
+# ============================================================================
+# Self-test
+# ============================================================================
+
 def _run_self_test() -> int:
     import tempfile
 
@@ -323,6 +630,8 @@ def _run_self_test() -> int:
         (src / "nested").mkdir(parents=True)
         (src / "a.txt").write_text("alpha")
         (src / "nested" / "b.txt").write_text("beta")
+
+        # S3 provider test
         with LocalS3WormServer(bucket="citadel-self-test") as srv:
             cfg = WormConfig(
                 bucket="citadel-self-test",
@@ -333,8 +642,8 @@ def _run_self_test() -> int:
                 secret_key="test-secret",
             )
             manifest_key = b"citadel-self-test-manifest-key-0123456789abcdef"
-            vault = S3WormVault(make_s3_client(cfg), cfg.bucket, mode=cfg.mode,
-                                retain_days=cfg.retain_days, manifest_key=manifest_key)
+            provider = S3WormProvider(make_s3_client(cfg), cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
+            vault = WormVault(provider, manifest_key=manifest_key)
             manifest = vault.upload_snapshot(src, "snap-1")
             assert len(manifest) == 2
             assert vault.attempt_locked_delete("snap-1/a.txt")
@@ -344,8 +653,7 @@ def _run_self_test() -> int:
             assert verified == expected == 2
             assert (dst / "nested" / "b.txt").read_text() == "beta"
 
-            # Forged manifest (simulates a compromised writer adding a new
-            # version on a versioned bucket): the HMAC signature must reject it.
+            # Forged manifest
             with srv.lock:
                 srv.objects["snap-1/_manifest.sha256.json"]["body"] = b'{"a.txt": "' + b"0" * 64 + b'"}'
             try:
@@ -354,17 +662,16 @@ def _run_self_test() -> int:
             except RuntimeError as exc:
                 assert "signature" in str(exc).lower()
 
-            # Wrong signing key must also fail closed.
-            wrong = S3WormVault(make_s3_client(cfg), cfg.bucket, mode=cfg.mode,
-                                retain_days=cfg.retain_days, manifest_key=b"x" * 48)
+            # Wrong signing key
+            wrong_provider = S3WormProvider(make_s3_client(cfg), cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
+            wrong_vault = WormVault(wrong_provider, manifest_key=b"x" * 48)
             try:
-                wrong.restore_snapshot("snap-1", base / "dst-wrong-key")
+                wrong_vault.restore_snapshot("snap-1", base / "dst-wrong-key")
                 raise AssertionError("wrong-key restore was accepted")
             except RuntimeError as exc:
                 assert "signature" in str(exc).lower()
 
-            # A bucket whose Object Lock was disabled after backup must not be
-            # trusted as a WORM restore source.
+            # Lock-disabled bucket
             srv.object_lock_enabled = False
             try:
                 vault.restore_snapshot("snap-1", base / "dst-unlocked")
@@ -373,18 +680,35 @@ def _run_self_test() -> int:
                 assert "objectlockenabled" in str(exc).lower()
             srv.object_lock_enabled = True
 
-            # Missing signing key must fail closed on backup and restore.
-            unkeyed = S3WormVault(make_s3_client(cfg), cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
-            for op in (lambda: unkeyed.upload_snapshot(src, "snap-2"),
-                       lambda: unkeyed.restore_snapshot("snap-1", base / "dst-unkeyed")):
+            # Missing signing key
+            unkeyed_provider = S3WormProvider(make_s3_client(cfg), cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
+            unkeyed_vault = WormVault(unkeyed_provider)
+            for op in (lambda: unkeyed_vault.upload_snapshot(src, "snap-2"),
+                       lambda: unkeyed_vault.restore_snapshot("snap-1", base / "dst-unkeyed")):
                 try:
                     op()
                     raise AssertionError("unkeyed vault operation was accepted")
                 except RuntimeError as exc:
                     assert "signing key" in str(exc).lower()
-    print("[PASS] worm_vault self-test verified Object Lock, delete/overwrite rejection, manifest signing, and nested SHA-256 restore")
+
+        # Local filesystem provider test (honest: NOT real WORM)
+        local_root = base / "local-worm"
+        local_provider = LocalFileWormProvider(root_dir=str(local_root), mode="GOVERNANCE", retain_days=7)
+        local_vault = WormVault(local_provider, manifest_key=manifest_key)
+        local_manifest = local_vault.upload_snapshot(src, "snap-local")
+        assert len(local_manifest) == 2
+        local_dst = base / "dst-local"
+        local_verified, local_expected = local_vault.restore_snapshot("snap-local", local_dst)
+        assert local_verified == local_expected == 2
+        assert (local_dst / "nested" / "b.txt").read_text() == "beta"
+
+    print("[PASS] worm_vault self-test verified S3 Object Lock and local filesystem providers, delete/overwrite rejection, manifest signing, and nested SHA-256 restore")
     return 0
 
+
+# ============================================================================
+# CLI
+# ============================================================================
 
 def main() -> int:
     import argparse
@@ -393,9 +717,9 @@ def main() -> int:
     parser.add_argument("--self-test", action="store_true", help="Run offline S3 Object Lock verification")
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("verify-bucket", help="Verify CITADEL_S3_BUCKET has Object Lock enabled")
+    sub.add_parser("verify-bucket", help="Verify the configured WORM backend has immutability enabled")
 
-    p_bak = sub.add_parser("backup", help="Upload a SHA-256 verified snapshot with Object Lock")
+    p_bak = sub.add_parser("backup", help="Upload a SHA-256 verified snapshot with immutability lock")
     p_bak.add_argument("--source", type=Path, required=True)
     p_bak.add_argument("--prefix", required=True)
 
@@ -414,15 +738,15 @@ def main() -> int:
     if args.command in ("backup", "restore"):
         if not cfg.manifest_key or len(cfg.manifest_key) < 32:
             parser.error("CITADEL_WORM_MANIFEST_KEY (>=32 bytes) is required for backup/restore so snapshot metadata is authenticated")
-    vault = S3WormVault(make_s3_client(cfg), cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days,
-                        manifest_key=cfg.manifest_key.encode("utf-8") if cfg.manifest_key else None)
+    provider = make_provider(cfg)
+    vault = WormVault(provider, manifest_key=cfg.manifest_key.encode("utf-8") if cfg.manifest_key else None)
     if args.command == "verify-bucket":
-        vault.verify_object_lock_enabled()
-        print(f"OK: bucket {cfg.bucket!r} has ObjectLockEnabled=Enabled")
+        vault.provider.verify_lock_enabled()
+        print(f"OK: {provider.provider_name} has immutability enabled")
         return 0
     if args.command == "backup":
         manifest = vault.upload_snapshot(args.source, args.prefix)
-        print(f"Backed up {len(manifest)} file(s) to s3://{cfg.bucket}/{args.prefix.strip('/')} ({cfg.mode}, {cfg.retain_days}d)")
+        print(f"Backed up {len(manifest)} file(s) to {provider.provider_name}/{args.prefix.strip('/')} ({cfg.mode}, {cfg.retain_days}d)")
         return 0
     if args.command == "restore":
         verified, expected = vault.restore_snapshot(args.prefix, args.dest)

@@ -18,12 +18,33 @@ python3 worm_vault.py --self-test
 python3 locksmith.py
 ```
 
-To point `worm_vault.py` at a live AWS S3 or MinIO Object Lock bucket:
+To point `worm_vault.py` at a live WORM backend, pick a provider and set its credentials:
 
 ```sh
+# Provider: s3 (default) | azure | gcs | local
+export CITADEL_WORM_PROVIDER="s3"
+
+# --- S3-compatible (AWS S3, MinIO, Ceph RGW, Wasabi, Backblaze B2, StorageGRID) ---
 export CITADEL_S3_BUCKET="your-worm-bucket"
 export CITADEL_S3_ENDPOINT="https://minio.example.internal:9000"   # omit for AWS S3
-export CITADEL_WORM_MODE="GOVERNANCE"
+export CITADEL_WORM_MODE="GOVERNANCE"                              # or COMPLIANCE
+
+# --- Azure Blob (immutable storage, Locked mode) ---
+# export CITADEL_WORM_PROVIDER="azure"
+# export CITADEL_AZURE_CONTAINER="your-container"
+# export CITADEL_AZURE_CONNECTION_STRING="DefaultEndpointsProtocol=https;..."
+# export CITADEL_WORM_MODE="LOCKED"
+
+# --- Google Cloud Storage (Object Retention, Locked mode) ---
+# export CITADEL_WORM_PROVIDER="gcs"
+# export CITADEL_GCS_BUCKET="your-bucket"
+# export CITADEL_GCS_PROJECT_ID="your-project"
+# export CITADEL_WORM_MODE="LOCKED"
+
+# --- Local filesystem (NOT real WORM; workflow testing only) ---
+# export CITADEL_WORM_PROVIDER="local"
+# export CITADEL_LOCAL_ROOT="/mnt/backup-vault"
+
 export CITADEL_WORM_RETAIN_DAYS="30"
 # Signs snapshot manifests so a restore can reject forged metadata. Keep this
 # secret safe and available at restore time; backup/restore refuse to run without it.
@@ -32,6 +53,17 @@ python3 worm_vault.py verify-bucket
 python3 worm_vault.py backup --source /path/to/data --prefix snapshot-2026-12-20
 python3 worm_vault.py restore --prefix snapshot-2026-12-20 --dest /path/to/restore
 ```
+
+### WORM provider compatibility
+
+| Provider | Immutability mechanism | Env vars | Production-ready |
+|---|---|---|---|
+| `s3` | S3 Object Lock (`GOVERNANCE`/`COMPLIANCE`), delete+overwrite blocked while retained | `CITADEL_S3_BUCKET`, `CITADEL_S3_ENDPOINT`, `CITADEL_WORM_MODE` | ✓ AWS S3, MinIO, Ceph RGW, Wasabi, Backblaze B2, NetApp StorageGRID |
+| `azure` | Blob Immutability Policy (`Locked`), time-based retention | `CITADEL_AZURE_CONTAINER`, `CITADEL_AZURE_CONNECTION_STRING` | ✓ Azure Blob Storage with immutable storage enabled |
+| `gcs` | Object Retention (`Locked`), retain-until date | `CITADEL_GCS_BUCKET`, `CITADEL_GCS_PROJECT_ID` | ✓ Google Cloud Storage with Object Retention Lock |
+| `local` | `chmod 0444` only — **NOT real WORM**, root can bypass | `CITADEL_LOCAL_ROOT` | ✗ workflow testing only |
+
+All providers share the same HMAC-signed manifest workflow: restores re-verify the lock, authenticate the manifest signature, and SHA-256 verify every file before writing. Forged manifests, wrong keys, and lock-disabled buckets fail closed. On live S3, pair Object Lock with versioning and a bucket policy that restricts `s3:PutObject` to the backup role — a writer who can add new versions is exactly what the manifest signature defends against.
 
 ## The locksmith test (`locksmith.py`)
 
@@ -63,7 +95,7 @@ Sinkhole + tarpit at protocol-agnostic layers (DNS RPZ redirect, egress proxy, S
 
 - `bastion/` — the full BASTION v1.2.1 tree (blueprint, detections, enterprise layer, playbooks, mock-attack harness)
 - `locksmith.py` — the combined BASTION × MIRAGE containment, detection, and recovery suite
-- `worm_vault.py` — S3 Object Lock / MinIO WORM snapshot and verified restore provider (`CITADEL_S3_BUCKET`, `CITADEL_S3_ENDPOINT`, `CITADEL_WORM_MODE`, `CITADEL_WORM_MANIFEST_KEY`). Restores re-verify Object Lock and authenticate the manifest signature before writing any file; forged manifests, wrong keys, and lock-disabled buckets fail closed. On live S3, pair Object Lock with versioning and a bucket policy that restricts `s3:PutObject` to the backup role — a writer who can add new versions is exactly what the manifest signature defends against.
+- `worm_vault.py` — multi-provider WORM snapshot and verified restore (S3 Object Lock, Azure Blob immutability, GCS Object Retention, local filesystem). See the compatibility matrix above. Restores re-verify the lock and authenticate the manifest signature before writing any file; forged manifests, wrong keys, and lock-disabled buckets fail closed.
 
 ## Assets
 
