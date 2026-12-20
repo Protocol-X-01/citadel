@@ -25,6 +25,9 @@ export CITADEL_S3_BUCKET="your-worm-bucket"
 export CITADEL_S3_ENDPOINT="https://minio.example.internal:9000"   # omit for AWS S3
 export CITADEL_WORM_MODE="GOVERNANCE"
 export CITADEL_WORM_RETAIN_DAYS="30"
+# Signs snapshot manifests so a restore can reject forged metadata. Keep this
+# secret safe and available at restore time; backup/restore refuse to run without it.
+export CITADEL_WORM_MANIFEST_KEY="$(openssl rand -hex 32)"
 python3 worm_vault.py verify-bucket
 python3 worm_vault.py backup --source /path/to/data --prefix snapshot-2026-12-20
 python3 worm_vault.py restore --prefix snapshot-2026-12-20 --dest /path/to/restore
@@ -39,7 +42,7 @@ An isolated, zero-malware verification harness — synthetic estate files, rever
 | `early` | Beacons redirected to a sinkhole/tarpit (BASTION egress + MIRAGE-style edge). Attacker gets a stalled wall, never tasking. | **CONTAINED** — estate intact, nothing locked |
 | `late` | Sinkhole bypassed: imitation lock applied, ransom marker dropped, and all seven BASTION technique detections evaluated. | **RECOVERED** — all 7 expected technique IDs fire and 40/40 estate files restore with matching SHA-256 hashes (no key, no payment). |
 | `combined` | Cable-cutter tarpit runs first (`stall`/`drip`/`drop`/`reset`); if beacons complete, execution escalates to imitation lock, BASTION detection, and locksmith recovery. | **CONTAINED** on tarpit hold or **RECOVERED** with full hash-verified restoration on bypass. |
-| `worm` | Real `boto3` S3 Object Lock (`GOVERNANCE`) snapshot upload, delete-rejection check, MIRAGE audit correlation, and SHA-256 restore (`worm_vault.py`). | **WORM-VERIFIED** — Object Lock blocks delete (`403`) and `40/40` files restore cleanly. |
+| `worm` | Real `boto3` S3 Object Lock (`GOVERNANCE`) snapshot upload, delete- and overwrite-rejection checks, HMAC-signed manifest, MIRAGE audit correlation, and SHA-256 restore (`worm_vault.py`). | **WORM-VERIFIED** — Object Lock blocks delete and overwrite (`403`) and `40/40` files restore cleanly. |
 | MIRAGE unit checks | Runs the separate MIRAGE Sentinel Go tests when `~/MIRAGE` is present. | **PASS**, **FAIL**, or **SKIP** |
 
 ```sh
@@ -60,7 +63,7 @@ Sinkhole + tarpit at protocol-agnostic layers (DNS RPZ redirect, egress proxy, S
 
 - `bastion/` — the full BASTION v1.2.1 tree (blueprint, detections, enterprise layer, playbooks, mock-attack harness)
 - `locksmith.py` — the combined BASTION × MIRAGE containment, detection, and recovery suite
-- `worm_vault.py` — S3 Object Lock / MinIO WORM snapshot and verified restore provider (`CITADEL_S3_BUCKET`, `CITADEL_S3_ENDPOINT`, `CITADEL_WORM_MODE`)
+- `worm_vault.py` — S3 Object Lock / MinIO WORM snapshot and verified restore provider (`CITADEL_S3_BUCKET`, `CITADEL_S3_ENDPOINT`, `CITADEL_WORM_MODE`, `CITADEL_WORM_MANIFEST_KEY`). Restores re-verify Object Lock and authenticate the manifest signature before writing any file; forged manifests, wrong keys, and lock-disabled buckets fail closed. On live S3, pair Object Lock with versioning and a bucket policy that restricts `s3:PutObject` to the backup role — a writer who can add new versions is exactly what the manifest signature defends against.
 
 ## Assets
 

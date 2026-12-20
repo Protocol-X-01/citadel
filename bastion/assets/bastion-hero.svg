@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="480" viewBox="0 0 2400 480">
+  <defs>
+    <pattern id="dotgrid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#1d3a4a" opacity="0.45"/>
+    </pattern>
+    <radialGradient id="ringGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" style="stop-color:#0f2a33;stop-opacity:0.9"/>
+      <stop offset="100%" style="stop-color:#0a1420;stop-opacity:0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- backdrop -->
+  <rect width="2400" height="480" fill="#0a1420"/>
+  <rect width="2400" height="480" fill="url(#dotgrid)"/>
+  <circle cx="1820" cy="240" r="560" fill="url(#ringGlow)"/>
+
+  <!-- layered octagon rings: identity / edge / endpoint / network / data / detection / response -->
+  <g>
+    <path d="M1870.8,261.0 L1841.0,290.8 L1799.0,290.8 L1769.2,261.0 L1769.2,219.0 L1799.0,189.2 L1841.0,189.2 L1870.8,219.0 Z" fill="none" stroke="#35e0a6" stroke-width="2.2" opacity="0.95"/>
+    <path d="M1907.8,276.4 L1856.4,327.8 L1783.6,327.8 L1732.2,276.4 L1732.2,203.6 L1783.6,152.2 L1856.4,152.2 L1907.8,203.6 Z" fill="none" stroke="#2ee6a8" stroke-width="2.0" opacity="0.85"/>
+    <path d="M1949.3,293.6 L1873.6,369.3 L1766.4,369.3 L1690.7,293.6 L1690.7,186.4 L1766.4,110.7 L1873.6,110.7 L1949.3,186.4 Z" fill="none" stroke="#27c795" stroke-width="1.8" opacity="0.78"/>
+    <path d="M1995.5,312.7 L1892.7,415.5 L1747.3,415.5 L1644.5,312.7 L1644.5,167.3 L1747.3,64.5 L1892.7,64.5 L1995.5,167.3 Z" fill="none" stroke="#2ee6a8" stroke-width="1.8" opacity="0.7"/>
+    <path d="M2046.4,333.8 L1913.8,466.4 L1726.2,466.4 L1593.6,333.8 L1593.6,146.2 L1726.2,13.6 L1913.8,13.6 L2046.4,146.2 Z" fill="none" stroke="#1fa87c" stroke-width="1.6" opacity="0.65"/>
+    <path d="M2101.8,356.7 L1936.7,521.8 L1703.3,521.8 L1538.2,356.7 L1538.2,123.3 L1703.3,-41.8 L1936.7,-41.8 L2101.8,123.3 Z" fill="none" stroke="#2ee6a8" stroke-width="1.6" opacity="0.58"/>
+    <path d="M2161.8,381.6 L1961.6,581.8 L1678.4,581.8 L1478.2,381.6 L1478.2,98.4 L1678.4,-101.8 L1961.6,-101.8 L2161.8,98.4 Z" fill="none" stroke="#1fa87c" stroke-width="1.5" opacity="0.52"/>
+    <path d="M2226.5,408.4 L1988.4,646.5 L1651.6,646.5 L1413.5,408.4 L1413.5,71.6 L1651.6,-166.5 L1988.4,-166.5 L2226.5,71.6 Z" fill="none" stroke="#2ee6a8" stroke-width="1.5" opacity="0.46"/>
+    <path d="M2295.8,437.1 L2017.1,715.8 L1622.9,715.8 L1344.2,437.1 L1344.2,42.9 L1622.9,-235.8 L2017.1,-235.8 L2295.8,42.9 Z" fill="none" stroke="#178f6c" stroke-width="1.5" opacity="0.4"/>
+    <path d="M2365.1,465.8 L2045.8,785.1 L1594.2,785.1 L1274.9,465.8 L1274.9,14.2 L1594.2,-305.1 L2045.8,-305.1 L2365.1,14.2 Z" fill="none" stroke="#2ee6a8" stroke-width="1.5" opacity="0.34"/>
+    <path d="M2434.4,494.5 L2074.5,854.4 L1565.5,854.4 L1205.6,494.5 L1205.6,-14.5 L1565.5,-374.4 L2074.5,-374.4 L2434.4,-14.5 Z" fill="none" stroke="#178f6c" stroke-width="1.5" opacity="0.28"/>
+    <line x1="1820.0" y1="295.0" x2="1820.0" y2="335.0" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1820.0" y1="145.0" x2="1820.0" y2="100.0" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1960.0" y1="240.0" x2="2010.0" y2="240.0" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1630.0" y1="240.0" x2="1575.0" y2="240.0" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1993.2" y1="413.2" x2="2035.7" y2="455.7" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1604.3" y1="24.3" x2="1558.4" y2="-21.6" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1558.4" y1="501.6" x2="1508.9" y2="551.1" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="2131.1" y1="-71.1" x2="2184.2" y2="-124.2" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1820.0" y1="545.0" x2="1820.0" y2="610.0" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1875.0" y1="240.0" x2="1915.0" y2="240.0" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1765.0" y1="240.0" x2="1725.0" y2="240.0" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1820.0" y1="-200.0" x2="1820.0" y2="-275.0" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="2190.0" y1="240.0" x2="2260.0" y2="240.0" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1380.0" y1="240.0" x2="1305.0" y2="240.0" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1820.0" y1="755.0" x2="1820.0" y2="830.0" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <line x1="1820.0" y1="-350.0" x2="1820.0" y2="-425.0" stroke="#35e0a6" stroke-width="2" opacity="0.8"/>
+    <rect x="1809" y="229" width="22" height="22" transform="rotate(45 1820 240)" fill="#35e0a6"/>
+  </g>
+
+  <!-- title -->
+  <text x="180" y="278" fill="#e9f3f7" font-family="Helvetica, Arial, sans-serif" font-size="112" font-weight="500" letter-spacing="38">BASTION</text>
+  <text x="186" y="330" fill="#7fa8b8" font-family="Helvetica, Arial, sans-serif" font-size="20" letter-spacing="6" opacity="0.85">RANSOMWARE SHIELD &#8212; LAYERED DEFENSE</text>
+</svg>
