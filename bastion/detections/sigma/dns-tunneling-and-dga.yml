@@ -20,7 +20,7 @@ detection:
         QueryName|re:
             - '^.{55,}$'
     selection_txt:
-        QueryType|in:
+        QueryType:
             - 'TXT'
             - 'NULL'
         QueryName|re:

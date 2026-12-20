@@ -33,6 +33,4 @@ Verify: `sha256sum -c citadel-v1.0.0.tar.gz.sha256`
 
 ## License
 
-Copyright 2026 Protocol-X. All rights reserved.
-
-No license is granted to use, copy, modify, or distribute this software or any part of it without a separate written agreement from Protocol-X. See `LICENSE` / `NOTICE`.
+The v1.0.0 archive carries the license supplied with that release. The [current source terms](LICENSE) apply to the current source.
