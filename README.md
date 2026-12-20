@@ -69,7 +69,7 @@ python3 worm_vault.py restore --prefix snapshot-2026-12-20 --dest /path/to/resto
 
 | Provider | Immutability mechanism | Env vars | Production-ready |
 |---|---|---|---|
-| `s3` | S3 Object Lock (`GOVERNANCE`/`COMPLIANCE`), delete+overwrite blocked while retained | `CITADEL_S3_BUCKET`, `CITADEL_S3_ENDPOINT`, `CITADEL_WORM_MODE` | ✓ AWS S3, MinIO, Ceph RGW, Wasabi, Backblaze B2, NetApp StorageGRID |
+| `s3` | S3 Object Lock (`GOVERNANCE`/`COMPLIANCE`) protects retained object versions | `CITADEL_S3_BUCKET`, `CITADEL_S3_ENDPOINT`, `CITADEL_WORM_MODE` | ✓ AWS S3, MinIO, Ceph RGW, Wasabi, Backblaze B2, NetApp StorageGRID, IDrive e2 |
 | `azure` | Blob Immutability Policy (`Locked`/`Unlocked`) per version, time-based retention | `CITADEL_AZURE_CONTAINER`, `CITADEL_AZURE_CONNECTION_STRING` | ✓ Azure Blob Storage with version-level immutability support enabled on the container (create-time flag or object-level WORM migration) and blob versioning on the account |
 | `gcs` | Object Retention (`Locked`), retain-until date | `CITADEL_GCS_BUCKET`, `CITADEL_GCS_PROJECT_ID` | ✓ Google Cloud Storage bucket created with object retention enabled (create-time only) and object versioning; project billing active |
 | `local` | `chmod 0444` only — **NOT real WORM**, root can bypass | `CITADEL_LOCAL_ROOT` | ✗ workflow testing only |
@@ -83,6 +83,8 @@ Verified against live AWS S3 Object Lock: a retained version cannot be deleted o
 Live-verified against Azure Blob Storage (December 2026): version-level immutability has the same shape. A `Locked` per-version policy rejects version deletes and policy deletes once active (activation takes up to 35 s), but an overwrite still creates a new shadow version on top (the shadow inherits the container's default retention, so it is delete-protected but becomes the latest read). Version-pinned restores returned authentic data through both data-shadow and manifest-shadow attacks, 7/7 files SHA-256 verified, and wrong HMAC keys failed closed.
 
 Live-verified against Backblaze B2 File Lock (December 2026) through the `s3` provider with a B2 S3-compatible endpoint: Object Lock is enabled at bucket create time (the console calls it compliance-only, yet the S3 API also accepted `GOVERNANCE` retentions). Shadow overwrites stacked new versions exactly as on AWS; version-pinned restores returned authentic data through data-shadow and manifest-shadow attacks (7/7 SHA-256 verified), pinned version deletes were rejected while retained, compliance retentions ignored the governance bypass header, and deletes succeeded after expiry. Note: B2 validates the `x-amz-checksum-sha256` header strictly and closes the connection on invalid values instead of returning a clean 4xx.
+
+Live-verified against Wasabi (US East 1) and IDrive e2 (US West 2) in December 2026 through the `s3` provider. On each service, Object Lock verification passed, the signed manifest recorded nine version IDs, and Citadel restored all seven files with matching SHA-256 checksums, including when newer versions were present. Both services rejected deletion of retained versions and permitted deletion after expiry. Restore also rejected a mismatched manifest key.
 
 Citadel defends in depth:
 
