@@ -9,6 +9,27 @@
 
 CITADEL adds the missing link between them: **C2 containment at the egress/deception layer** and **hash-verified immutable recovery** when ransomware pressure bypasses the perimeter.
 
+## Quickstart (install, verify, and run)
+
+```sh
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+python3 worm_vault.py --self-test
+python3 locksmith.py
+```
+
+To point `worm_vault.py` at a live AWS S3 or MinIO Object Lock bucket:
+
+```sh
+export CITADEL_S3_BUCKET="your-worm-bucket"
+export CITADEL_S3_ENDPOINT="https://minio.example.internal:9000"   # omit for AWS S3
+export CITADEL_WORM_MODE="GOVERNANCE"
+export CITADEL_WORM_RETAIN_DAYS="30"
+python3 worm_vault.py verify-bucket
+python3 worm_vault.py backup --source /path/to/data --prefix snapshot-2026-12-20
+python3 worm_vault.py restore --prefix snapshot-2026-12-20 --dest /path/to/restore
+```
+
 ## The locksmith test (`locksmith.py`)
 
 An isolated, zero-malware verification harness — synthetic estate files, reversible imitation lock in `/tmp`, and simulated C2/EDR telemetry — designed to prove containment and restoration end to end.

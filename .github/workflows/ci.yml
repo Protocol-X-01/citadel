@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Locksmith, WORM Vault, and Bastion Detection Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: python3 -m pip install --no-cache-dir -r requirements.txt
+      - name: Verify S3 Object Lock WORM vault
+        run: python3 worm_vault.py --self-test
+      - name: Verify Citadel containment, detection, and WORM recovery
+        run: python3 locksmith.py --scenario all --skip-mirage
+      - name: Verify bundled Bastion Sigma, YARA, and Suricata packs
+        run: |
+          python3 bastion/testing/verify_detections.py
+          python3 bastion/testing/mock_attack.py --scenario full
+          python3 bastion/testing/mock_attack.py --scenario benign
+          python3 bastion/testing/mock_attack.py --scenario slow

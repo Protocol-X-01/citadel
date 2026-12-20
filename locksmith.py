@@ -36,6 +36,7 @@ Usage: python3 locksmith.py [--scenario all|early|late|combined] [--skip-mirage]
 
 import argparse
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -439,14 +440,25 @@ def run_scenario_in_sandbox(name, sandbox):
         print(f"[{name}] completed in {time.time()-started_all:.1f}s")
 
 
+def _resolve_mirage_dir():
+    env_dir = os.environ.get("MIRAGE_DIR", "").strip()
+    candidates = ([Path(env_dir)] if env_dir else []) + [
+        Path(__file__).resolve().parent.parent / "MIRAGE",
+        Path.home() / "MIRAGE",
+    ]
+    for candidate in candidates:
+        if (candidate / "internal" / "sentinel").exists():
+            return candidate
+    return None
+
+
 def mirage_check(skip):
-    mirage = Path.home() / "MIRAGE"
-    sentinel = mirage / "internal" / "sentinel"
     if skip:
         print("[mirage] skipped by request")
         return None
-    if not sentinel.exists():
-        print("[mirage] skipped (~/MIRAGE not present)")
+    mirage = _resolve_mirage_dir()
+    if mirage is None:
+        print("[mirage] skipped (set MIRAGE_DIR or clone MIRAGE alongside citadel)")
         return None
     print("[mirage] running Sentinel Go unit tests…")
     proc = subprocess.run(["go", "test", "./internal/sentinel/"],
