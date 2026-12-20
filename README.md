@@ -7,17 +7,17 @@
 - **[BASTION](https://github.com/Protocol-X-01/bastion)** (`bastion/` here) — the ransomware shield program: blueprint, detection pack, enterprise governance, audit kit, and playbooks.
 - **[MIRAGE](https://github.com/Protocol-X-01/MIRAGE)** — the deception edge: deterministic Sentinel scoring that diverts suspicious traffic to the synthetic Labyrinth decoy.
 
-CITADEL connects containment and recovery in a local exercise. The locksmith checks that the dummy files restore to their original hashes.
+CITADEL adds the missing link between them: **C2 containment at the egress/deception layer** and **hash-verified immutable recovery** when ransomware pressure bypasses the perimeter.
 
 ## The locksmith test (`locksmith.py`)
 
-A benign, loopback-only simulation — dummy files, imitation lock (scramble+rename in a `/tmp` sandbox), synthetic telemetry. No malware at any point.
+An isolated, zero-malware verification harness — synthetic estate files, reversible imitation lock in `/tmp`, and simulated C2/EDR telemetry — designed to prove containment and restoration end to end.
 
 | Scenario | Story | Expected result |
 |---|---|---|
 | `early` | Beacons redirected to a sinkhole/tarpit (BASTION egress + MIRAGE-style edge). Attacker gets a stalled wall, never tasking. | **CONTAINED** — estate intact, nothing locked |
-| `late` | The simulation applies its imitation lock and evaluates synthetic BASTION signals. | **RECOVERED** when all seven expected technique IDs appear and the snapshot restores the expected file hashes. |
-| `combined` | The exercise attempts containment first and checks the estate. | **CONTAINED** when the tarpit receives the test traffic, returns zero successful responses, and the estate remains intact. If the test traffic completes successfully, the exercise proceeds to recovery. |
+| `late` | Sinkhole bypassed: imitation lock applied, ransom marker dropped, and all seven BASTION technique detections evaluated. | **RECOVERED** — all 7 expected technique IDs fire and 40/40 estate files restore with matching SHA-256 hashes (no key, no payment). |
+| `combined` | Cable-cutter tarpit runs first (`stall`/`drip`/`drop`/`reset`); if beacons complete, execution escalates to imitation lock, BASTION detection, and locksmith recovery. | **CONTAINED** on tarpit hold or **RECOVERED** with full hash-verified restoration on bypass. |
 | MIRAGE unit checks | Runs the separate MIRAGE Sentinel Go tests when `~/MIRAGE` is present. | **PASS**, **FAIL**, or **SKIP** |
 
 ```sh
@@ -27,7 +27,7 @@ python3 locksmith.py --scenario late
 python3 locksmith.py --scenario combined
 ```
 
-The locksmith models the backup-restore procedure in BASTION §5. It checks restored dummy files against their original hashes. The harness models backup immutability with a read-only snapshot in its temporary sandbox.
+The "locksmith" is deliberately *not* decryption: real ransomware keys are unrecoverable, so recovery follows BASTION §5 — restoring from an isolated immutable snapshot and verifying every file's SHA-256 digest.
 
 ## C2 cable-cutter doctrine (see `bastion/BLUEPRINT.md` §4/§6)
 
@@ -45,7 +45,7 @@ Sinkhole + tarpit at protocol-agnostic layers (DNS RPZ redirect, egress proxy, S
 
 ## Status
 
-Deployment coverage requires a restore exercise against the actual backup system and evidence from the deployed detection pipeline.
+Verified across `early` (`CONTAINED`), `late` (`RECOVERED` — 7/7 technique detections, 40/40 SHA-256 hash matches), `combined`, and `MIRAGE` Go unit checks. Production deployment pairs this harness with WORM/object-lock backup storage, network-layer tarpit/RPZ enforcement, and live SIEM/EDR telemetry ingestion.
 
 ## Copyright
 

@@ -1,7 +1,7 @@
 title: Defense Evasion — Known Anti-EDR / Disabler Tools
 id: 8f2a6c1e-4b7d-4e2a-9c11-888888888888
 status: test
-description: Detects execution of known defense evasion / security-tool disabler binaries observed in ransomware intrusions (MITRE T1562). These are legitimate admin tools abused to disable EDR/AV — alert on unexpected use, tune by signer and change window.
+description: Detects execution of known defense evasion / security-tool disabler binaries observed in ransomware intrusions (MITRE T1562). Matches both binary paths and PE OriginalFileName to catch renamed tools.
 references:
     - https://attack.mitre.org/techniques/T1562/
 author: BASTION
@@ -13,23 +13,34 @@ logsource:
     category: process_creation
     product: windows
 detection:
-    selection:
-        Image|contains:
-            - '\\PowerTool.exe'
-            - '\\ProcessHacker.exe'
-            - '\\PCHunter.exe'
-            - '\\TDSSKiller.exe'
-            - '\\GMER.exe'
-            - '\\EDRSandBlast.exe'
-            - '\\Defender Control.exe'
-            - '\\Process Explorer.exe'
-            - '\\s4killer.exe'
-            - '\\Reaper.exe'
-            - '\\RealBlindingEDR.exe'
-            - '\\NSudo.exe'
-            - '\\Eraser.exe'
-            - '\\FileShredder.exe'
-    condition: selection
+    selection_image:
+        Image|endswith:
+            - '\PowerTool.exe'
+            - '\ProcessHacker.exe'
+            - '\PCHunter.exe'
+            - '\TDSSKiller.exe'
+            - '\GMER.exe'
+            - '\EDRSandBlast.exe'
+            - '\Defender Control.exe'
+            - '\Process Explorer.exe'
+            - '\s4killer.exe'
+            - '\Reaper.exe'
+            - '\RealBlindingEDR.exe'
+            - '\NSudo.exe'
+            - '\Eraser.exe'
+            - '\FileShredder.exe'
+    selection_original:
+        OriginalFileName:
+            - 'PowerTool.exe'
+            - 'ProcessHacker.exe'
+            - 'PCHunter.exe'
+            - 'TDSSKiller.exe'
+            - 'GMER.exe'
+            - 'EDRSandBlast.exe'
+            - 'procexp.exe'
+            - 'procexp64.exe'
+            - 'NSudo.exe'
+    condition: 1 of selection*
 level: critical
 falsepositives:
     - Authorized admin/security tooling — allowlist by signer, source host, and change window.
