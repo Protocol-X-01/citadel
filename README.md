@@ -49,7 +49,7 @@ Deployment coverage requires a restore exercise against the actual backup system
 
 ## Copyright
 
-![Copyright](assets/copyright.svg)
+[![Copyright 2026 Protocol-X. Free to use. Read the license.](assets/copyright.png)](LICENSE)
 
 Copyright 2026 Protocol-X.
 

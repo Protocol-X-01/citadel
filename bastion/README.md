@@ -46,7 +46,7 @@ MIRAGE (`~/MIRAGE`) is a separate Protocol-X project — a Go/NGINX defensive de
 
 ## Copyright
 
-![Copyright](assets/copyright.svg)
+[![Copyright 2026 Protocol-X. Free to use. Read the license.](assets/copyright.png)](LICENSE)
 
 Copyright 2026 Protocol-X.
 
