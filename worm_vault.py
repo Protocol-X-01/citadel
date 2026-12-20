@@ -16,11 +16,13 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import itertools
 import json
 import os
 from pathlib import Path
 import threading
-from urllib.parse import urlparse
+import uuid
+from urllib.parse import parse_qs, urlparse
 import xml.etree.ElementTree as ET
 
 import boto3
@@ -128,27 +130,44 @@ def make_provider(cfg: WormConfig) -> "WormProvider":
 
 class WormProvider(abc.ABC):
     """Abstract WORM storage provider. All providers must enforce immutability
-    (block delete and overwrite) and support the shared manifest signing workflow."""
+    (block delete and overwrite) and support the shared manifest signing workflow.
+
+    Versioned backends (S3 Object Lock, GCS Object Retention, Azure blob versioning)
+    return a version id from upload_object. The vault records these ids in the
+    signed manifest and restores by pinned version, so an attacker who can add new
+    (unretained) versions cannot shadow the authentic snapshot data."""
 
     @abc.abstractmethod
     def verify_lock_enabled(self) -> None:
         """Verify the storage backend has immutability enabled. Raise RuntimeError if not."""
 
     @abc.abstractmethod
-    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> None:
-        """Upload an object with immutability lock. checksum_sha256_b64 is base64-encoded SHA-256."""
+    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> str | None:
+        """Upload an object with immutability lock. checksum_sha256_b64 is base64-encoded SHA-256.
+        Returns the backend version id (for versioned backends) or None."""
 
     @abc.abstractmethod
-    def get_object(self, key: str) -> bytes:
-        """Retrieve an object's body. Raise if not found."""
+    def get_object(self, key: str, version_id: str | None = None) -> bytes:
+        """Retrieve an object's body, optionally a pinned version. Raise if not found."""
+
+    def list_versions(self, key: str) -> list[str]:
+        """Version ids for key, newest first. Empty list if the backend is not versioned."""
+        return []
+
+    def verify_version_retained(self, key: str, version_id: str) -> None:
+        """Raise RuntimeError if the pinned version has lost its retention lock."""
+        return None
 
     @abc.abstractmethod
-    def attempt_locked_delete(self, key: str) -> bool:
-        """Attempt to delete a locked object. Return True if blocked (good), False if succeeded (bad)."""
+    def attempt_locked_delete(self, key: str, version_id: str | None = None) -> bool:
+        """Attempt to delete a locked object (pinned version when given).
+        Return True if blocked (good), False if the protected data was destroyed (bad)."""
 
     @abc.abstractmethod
-    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
-        """Attempt to overwrite a locked object. Return True if blocked (good), False if succeeded (bad)."""
+    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered", version_id: str | None = None) -> bool:
+        """Attempt to overwrite a locked object. On versioned backends a successful PUT
+        only shadows the pinned version, so with version_id this probe verifies the
+        pinned bytes survive unchanged. Return True if the locked data is intact."""
 
     @property
     @abc.abstractmethod
@@ -181,9 +200,9 @@ class S3WormProvider(WormProvider):
         if enabled != "Enabled":
             raise RuntimeError(f"Bucket {self.bucket!r} does not have ObjectLockEnabled=Enabled")
 
-    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> None:
+    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> str | None:
         retain_until = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
-        self.client.put_object(
+        resp = self.client.put_object(
             Bucket=self.bucket,
             Key=key,
             Body=body,
@@ -191,26 +210,77 @@ class S3WormProvider(WormProvider):
             ObjectLockMode=self.mode,
             ObjectLockRetainUntilDate=retain_until,
         )
+        vid = resp.get("VersionId")
+        return vid if vid and vid != "null" else None
 
-    def get_object(self, key: str) -> bytes:
-        obj = self.client.get_object(Bucket=self.bucket, Key=key)
+    def get_object(self, key: str, version_id: str | None = None) -> bytes:
+        kwargs: dict = {"Bucket": self.bucket, "Key": key}
+        if version_id:
+            kwargs["VersionId"] = version_id
+        obj = self.client.get_object(**kwargs)
         return obj["Body"].read()
 
-    def attempt_locked_delete(self, key: str) -> bool:
+    def list_versions(self, key: str) -> list[str]:
+        found: list[tuple] = []
+        kwargs: dict = {"Bucket": self.bucket, "Prefix": key}
+        while True:
+            resp = self.client.list_object_versions(**kwargs)
+            for v in resp.get("Versions", []):
+                if v.get("Key") == key and v.get("VersionId"):
+                    found.append((v.get("LastModified"), v["VersionId"]))
+            if not resp.get("IsTruncated"):
+                break
+            kwargs["KeyMarker"] = resp.get("NextKeyMarker", "")
+            kwargs["VersionIdMarker"] = resp.get("NextVersionIdMarker", "")
+        found.sort(key=lambda item: item[0] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        return [vid for _, vid in found]
+
+    def verify_version_retained(self, key: str, version_id: str) -> None:
         try:
-            self.client.delete_object(Bucket=self.bucket, Key=key)
+            resp = self.client.get_object_retention(Bucket=self.bucket, Key=key, VersionId=version_id)
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            raise RuntimeError(
+                f"Object Lock retention is gone from {key!r} version {version_id} ({code}): "
+                f"a governance bypass or lock removal happened; refusing to trust this snapshot"
+            )
+        mode = resp.get("Retention", {}).get("Mode")
+        if mode not in ("GOVERNANCE", "COMPLIANCE"):
+            raise RuntimeError(f"Pinned version of {key!r} has no WORM retention mode (got {mode!r})")
+
+    def attempt_locked_delete(self, key: str, version_id: str | None = None) -> bool:
+        try:
+            kwargs: dict = {"Bucket": self.bucket, "Key": key}
+            if version_id:
+                kwargs["VersionId"] = version_id
+            self.client.delete_object(**kwargs)
+            # Without a pinned version this only proves a delete marker or shadow could be
+            # created; the retained data itself was never at risk. With the pinned version
+            # a success means protected data was destroyed.
             return False
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code", "")
             return code in ("AccessDenied", "ObjectLocked", "403")
 
-    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
+    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered", version_id: str | None = None) -> bool:
+        original = self.get_object(key, version_id) if version_id else None
         try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=payload)
-            return False
+            resp = self.client.put_object(Bucket=self.bucket, Key=key, Body=payload)
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code", "")
             return code in ("AccessDenied", "ObjectLocked", "403")
+        if version_id is None:
+            return False
+        # The PUT succeeded as a new (shadow) version. The locked version is what matters:
+        # verify its bytes are unchanged, then clean up our own shadow if it is unretained.
+        intact = self.get_object(key, version_id) == original
+        shadow_id = resp.get("VersionId")
+        if shadow_id and shadow_id != "null":
+            try:
+                self.client.delete_object(Bucket=self.bucket, Key=key, VersionId=shadow_id)
+            except ClientError:
+                pass
+        return intact
 
 
 # ============================================================================
@@ -251,7 +321,7 @@ class AzureBlobWormProvider(WormProvider):
         except Exception as exc:
             raise RuntimeError(f"Cannot verify immutability policy on container {self.container!r}: {exc}")
 
-    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> None:
+    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> str | None:
         from azure.storage.blob import ImmutabilityPolicy
         retain_until = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
         policy = ImmutabilityPolicy(
@@ -259,31 +329,61 @@ class AzureBlobWormProvider(WormProvider):
             policy_mode=self._BlobImmutabilityPolicyMode.LOCKED if self.mode == "LOCKED" else self._BlobImmutabilityPolicyMode.UNLOCKED,
         )
         blob_client = self.container_client.get_blob_client(key)
-        blob_client.upload_blob(
+        resp = blob_client.upload_blob(
             body,
             overwrite=False,
             immutability_policy=policy,
         )
+        if isinstance(resp, dict):
+            return resp.get("version_id") or None
+        return getattr(resp, "version_id", None)
 
-    def get_object(self, key: str) -> bytes:
+    def get_object(self, key: str, version_id: str | None = None) -> bytes:
         blob_client = self.container_client.get_blob_client(key)
-        return blob_client.download_blob().readall()
+        kwargs = {"version_id": version_id} if version_id else {}
+        return blob_client.download_blob(**kwargs).readall()
 
-    def attempt_locked_delete(self, key: str) -> bool:
+    def list_versions(self, key: str) -> list[str]:
+        found = []
+        for blob in self.container_client.list_blobs(name_starts_with=key, versions=True):
+            if blob.name == key and getattr(blob, "version_id", None):
+                found.append((getattr(blob, "creation_time", None) or datetime.min.replace(tzinfo=timezone.utc), blob.version_id))
+        found.sort(key=lambda item: item[0], reverse=True)
+        return [vid for _, vid in found]
+
+    def verify_version_retained(self, key: str, version_id: str) -> None:
+        blob_client = self.container_client.get_blob_client(key)
+        props = blob_client.get_blob_properties(version_id=version_id)
+        policy = getattr(props, "immutability_policy", None)
+        if policy is None or getattr(policy, "mode", None) is None:
+            raise RuntimeError(f"Pinned version of {key!r} has lost its immutability policy")
+
+    def attempt_locked_delete(self, key: str, version_id: str | None = None) -> bool:
         try:
             blob_client = self.container_client.get_blob_client(key)
-            blob_client.delete_blob()
+            kwargs = {"version_id": version_id} if version_id else {}
+            blob_client.delete_blob(**kwargs)
             return False
         except Exception:
             return True
 
-    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
+    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered", version_id: str | None = None) -> bool:
+        blob_client = self.container_client.get_blob_client(key)
+        original = self.get_object(key, version_id) if version_id else None
         try:
-            blob_client = self.container_client.get_blob_client(key)
-            blob_client.upload_blob(payload, overwrite=True)
-            return False
+            resp = blob_client.upload_blob(payload, overwrite=True)
         except Exception:
             return True
+        if version_id is None:
+            return False
+        intact = self.get_object(key, version_id) == original
+        shadow_id = resp.get("version_id") if isinstance(resp, dict) else getattr(resp, "version_id", None)
+        if shadow_id:
+            try:
+                blob_client.delete_blob(version_id=shadow_id)
+            except Exception:
+                pass
+        return intact
 
 
 # ============================================================================
@@ -321,7 +421,7 @@ class GCSWormProvider(WormProvider):
         except Exception as exc:
             raise RuntimeError(f"Cannot verify bucket {self.bucket!r}: {exc}")
 
-    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> None:
+    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> str | None:
         retain_until = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
         blob = self.bucket_obj.blob(key)
         blob.upload_from_string(body)
@@ -330,26 +430,52 @@ class GCSWormProvider(WormProvider):
             retain_until_time=retain_until,
         )
         blob.patch()
+        return str(blob.generation) if getattr(blob, "generation", None) else None
 
-    def get_object(self, key: str) -> bytes:
-        blob = self.bucket_obj.blob(key)
+    def get_object(self, key: str, version_id: str | None = None) -> bytes:
+        blob = self.bucket_obj.blob(key, generation=int(version_id)) if version_id else self.bucket_obj.blob(key)
         return blob.download_as_bytes()
 
-    def attempt_locked_delete(self, key: str) -> bool:
+    def list_versions(self, key: str) -> list[str]:
+        found = []
+        for blob in self.bucket_obj.list_blobs(prefix=key, versions=True):
+            if blob.name == key and getattr(blob, "generation", None):
+                found.append((getattr(blob, "time_created", None) or datetime.min.replace(tzinfo=timezone.utc), str(blob.generation)))
+        found.sort(key=lambda item: item[0], reverse=True)
+        return [gen for _, gen in found]
+
+    def verify_version_retained(self, key: str, version_id: str) -> None:
+        blob = self.bucket_obj.blob(key, generation=int(version_id))
+        blob.reload()
+        retention = getattr(blob, "retention", None)
+        if retention is None or getattr(retention, "mode", None) not in ("Locked", "Unlocked"):
+            raise RuntimeError(f"Pinned generation of {key!r} has lost its retention lock")
+
+    def attempt_locked_delete(self, key: str, version_id: str | None = None) -> bool:
         try:
-            blob = self.bucket_obj.blob(key)
+            blob = self.bucket_obj.blob(key, generation=int(version_id)) if version_id else self.bucket_obj.blob(key)
             blob.delete()
             return False
         except Exception:
             return True
 
-    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
+    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered", version_id: str | None = None) -> bool:
+        original = self.get_object(key, version_id) if version_id else None
         try:
             blob = self.bucket_obj.blob(key)
             blob.upload_from_string(payload)
-            return False
         except Exception:
             return True
+        if version_id is None:
+            return False
+        intact = self.get_object(key, version_id) == original
+        shadow_gen = getattr(blob, "generation", None)
+        if shadow_gen:
+            try:
+                self.bucket_obj.blob(key, generation=int(shadow_gen)).delete()
+            except Exception:
+                pass
+        return intact
 
 
 # ============================================================================
@@ -376,7 +502,7 @@ class LocalFileWormProvider(WormProvider):
         if not self.root.exists():
             raise RuntimeError(f"Local root {self.root!r} does not exist")
 
-    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> None:
+    def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> str | None:
         dest = (self.root / key).resolve()
         if dest == self.root or self.root not in dest.parents:
             raise ValueError(f"Unsafe key rejected: {key!r}")
@@ -384,14 +510,17 @@ class LocalFileWormProvider(WormProvider):
         dest.write_bytes(body)
         dest.chmod(0o444)
         self._locked[key] = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
+        return None
 
-    def get_object(self, key: str) -> bytes:
+    def get_object(self, key: str, version_id: str | None = None) -> bytes:
+        if version_id:
+            raise RuntimeError("Local filesystem provider is not versioned; pinned restore is unavailable")
         dest = (self.root / key).resolve()
         if not dest.exists():
             raise FileNotFoundError(f"Object {key!r} not found")
         return dest.read_bytes()
 
-    def attempt_locked_delete(self, key: str) -> bool:
+    def attempt_locked_delete(self, key: str, version_id: str | None = None) -> bool:
         dest = (self.root / key).resolve()
         if key in self._locked:
             try:
@@ -401,7 +530,7 @@ class LocalFileWormProvider(WormProvider):
                 return True
         return True
 
-    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
+    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered", version_id: str | None = None) -> bool:
         dest = (self.root / key).resolve()
         if key in self._locked:
             try:
@@ -425,6 +554,7 @@ class WormVault:
             raise ValueError("manifest_key must be at least 32 bytes")
         self.provider = provider
         self.manifest_key = manifest_key
+        self._versions: dict[str, str | None] = {}
 
     def _require_manifest_key(self) -> bytes:
         if not self.manifest_key:
@@ -434,10 +564,17 @@ class WormVault:
             )
         return self.manifest_key
 
+    def _upload(self, key: str, body: bytes) -> str | None:
+        sha_b64 = base64.b64encode(hashlib.sha256(body).digest()).decode("ascii")
+        vid = self.provider.upload_object(key, body, sha_b64)
+        self._versions[key] = vid
+        return vid
+
     def upload_snapshot(self, estate_dir: Path, prefix: str) -> dict[str, str]:
         self.provider.verify_lock_enabled()
-        key = self._require_manifest_key()
-        manifest: dict[str, str] = {}
+        self._require_manifest_key()
+        files: dict[str, dict] = {}
+        result: dict[str, str] = {}
         clean_prefix = prefix.strip("/")
         for p in sorted(estate_dir.rglob("*")):
             if not p.is_file() or p.is_symlink():
@@ -445,51 +582,110 @@ class WormVault:
             rel = p.relative_to(estate_dir).as_posix()
             raw = p.read_bytes()
             sha_hex = hashlib.sha256(raw).hexdigest()
-            sha_b64 = base64.b64encode(hashlib.sha256(raw).digest()).decode("ascii")
-            manifest[rel] = sha_hex
-            self.provider.upload_object(f"{clean_prefix}/{rel}", raw, sha_b64)
-        manifest_bytes = json.dumps(manifest, sort_keys=True).encode("utf-8")
-        manifest_b64 = base64.b64encode(hashlib.sha256(manifest_bytes).digest()).decode("ascii")
-        self.provider.upload_object(f"{clean_prefix}/_manifest.sha256.json", manifest_bytes, manifest_b64)
-        sig_bytes = hmac.new(key, manifest_bytes, hashlib.sha256).hexdigest().encode("ascii")
-        sig_b64 = base64.b64encode(hashlib.sha256(sig_bytes).digest()).decode("ascii")
-        self.provider.upload_object(f"{clean_prefix}/_manifest.sha256.json.sig", sig_bytes, sig_b64)
-        return manifest
+            vid = self._upload(f"{clean_prefix}/{rel}", raw)
+            files[rel] = {"sha256": sha_hex, "version_id": vid}
+            result[rel] = sha_hex
+        manifest_bytes = json.dumps(
+            {"citadel_manifest_version": 2, "files": files}, sort_keys=True
+        ).encode("utf-8")
+        self._upload(f"{clean_prefix}/_manifest.sha256.json", manifest_bytes)
+        sig_bytes = hmac.new(self.manifest_key, manifest_bytes, hashlib.sha256).hexdigest().encode("ascii")
+        self._upload(f"{clean_prefix}/_manifest.sha256.json.sig", sig_bytes)
+        return result
 
     def attempt_locked_delete(self, key: str) -> bool:
-        return self.provider.attempt_locked_delete(key)
+        return self.provider.attempt_locked_delete(key, self._versions.get(key))
 
     def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
-        return self.provider.attempt_locked_overwrite(key, payload)
+        return self.provider.attempt_locked_overwrite(key, payload, self._versions.get(key))
+
+    @staticmethod
+    def _parse_manifest(manifest_bytes: bytes) -> dict[str, tuple[str, str | None]]:
+        data = json.loads(manifest_bytes.decode("utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("files"), dict):
+            return {
+                rel: (entry["sha256"], entry.get("version_id"))
+                for rel, entry in data["files"].items()
+            }
+        # v1 manifests: flat {path: sha256}, no pinned versions
+        return {rel: (sha, None) for rel, sha in data.items()}
+
+    def _authentic_pair(self, manifest_bytes: bytes, sig_bytes: bytes, key: bytes) -> bool:
+        try:
+            supplied_sig = sig_bytes.decode("ascii").strip()
+        except UnicodeDecodeError:
+            return False
+        expected_sig = hmac.new(key, manifest_bytes, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected_sig, supplied_sig)
+
+    def _fetch_authentic_manifest(self, prefix: str, key: bytes) -> tuple[bytes, str | None]:
+        """Fetch the newest manifest whose signature verifies under the HMAC key.
+
+        Reads the latest version first; if an attacker shadowed the manifest with a
+        forged version, walks the backend's version history until an authentic
+        (signed) manifest is found. Returns (manifest_bytes, version_id or None)."""
+        clean_prefix = prefix.strip("/")
+        mkey = f"{clean_prefix}/_manifest.sha256.json"
+        skey = f"{clean_prefix}/_manifest.sha256.json.sig"
+        try:
+            latest_manifest = self.provider.get_object(mkey)
+            latest_sig = self.provider.get_object(skey)
+            if self._authentic_pair(latest_manifest, latest_sig, key):
+                return latest_manifest, None
+        except Exception:
+            pass
+        manifest_versions = self.provider.list_versions(mkey)
+        sig_versions = self.provider.list_versions(skey)
+        if not manifest_versions or not sig_versions:
+            raise RuntimeError(
+                f"Manifest signature verification failed for prefix {prefix!r}: "
+                f"snapshot metadata is not authentic and the backend keeps no version history to recover from"
+            )
+        for mvid in manifest_versions:
+            try:
+                mb = self.provider.get_object(mkey, mvid)
+            except Exception:
+                continue
+            for svid in sig_versions:
+                try:
+                    sb = self.provider.get_object(skey, svid)
+                except Exception:
+                    continue
+                if self._authentic_pair(mb, sb, key):
+                    return mb, mvid
+        raise RuntimeError(
+            f"Manifest signature verification failed for prefix {prefix!r}: "
+            f"no authentic manifest version found in backend history"
+        )
 
     def restore_snapshot(self, prefix: str, target_dir: Path) -> tuple[int, int]:
         self.provider.verify_lock_enabled()
         key = self._require_manifest_key()
         clean_prefix = prefix.strip("/")
-        manifest_bytes = self.provider.get_object(f"{clean_prefix}/_manifest.sha256.json")
-        sig_bytes = self.provider.get_object(f"{clean_prefix}/_manifest.sha256.json.sig")
-        supplied_sig = sig_bytes.decode("ascii").strip()
-        expected_sig = hmac.new(key, manifest_bytes, hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(expected_sig, supplied_sig):
-            raise RuntimeError(f"Manifest signature verification failed for prefix {prefix!r}: snapshot metadata is not authentic")
-        manifest: dict[str, str] = json.loads(manifest_bytes.decode("utf-8"))
+        manifest_bytes, manifest_vid = self._fetch_authentic_manifest(prefix, key)
+        if manifest_vid:
+            self.provider.verify_version_retained(f"{clean_prefix}/_manifest.sha256.json", manifest_vid)
+        entries = self._parse_manifest(manifest_bytes)
         target_root = target_dir.resolve()
         target_root.mkdir(parents=True, exist_ok=True)
         for p in target_root.rglob("*"):
             if p.is_file():
                 p.unlink()
         verified = 0
-        for rel_name, expected_sha in manifest.items():
+        for rel_name, (expected_sha, version_id) in entries.items():
             dest = (target_root / rel_name).resolve()
             if dest == target_root or target_root not in dest.parents:
                 raise ValueError(f"Unsafe manifest path rejected: {rel_name!r}")
-            data = self.provider.get_object(f"{clean_prefix}/{rel_name}")
+            obj_key = f"{clean_prefix}/{rel_name}"
+            if version_id:
+                self.provider.verify_version_retained(obj_key, version_id)
+            data = self.provider.get_object(obj_key, version_id)
             if hashlib.sha256(data).hexdigest() != expected_sha:
                 raise RuntimeError(f"SHA-256 verification failed for {rel_name!r}")
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
             verified += 1
-        return verified, len(manifest)
+        return verified, len(entries)
 
 
 # Backward compatibility alias
@@ -501,19 +697,46 @@ S3WormVault = WormVault
 # ============================================================================
 
 class LocalS3WormServer:
-    """In-process S3 Object Lock server for exercising real boto3 S3 WORM workflows offline."""
+    """In-process S3 Object Lock server for exercising real boto3 S3 WORM workflows offline.
+
+    Models real S3 versioned-bucket semantics: every PUT creates a new version;
+    a retained version cannot be deleted or modified, but an attacker with write
+    access CAN shadow the latest version with a new unretained one. Clients must
+    pin restores by version id, exactly like against live AWS."""
 
     def __init__(self, bucket: str = "citadel-worm-vault", object_lock_enabled: bool = True):
         self.bucket = bucket
         self.object_lock_enabled = object_lock_enabled
-        self.objects: dict[str, dict] = {}
+        # key -> list of versions (oldest first); each version is
+        # {"vid", "body", "etag", "mode", "retain_until", "delete_marker"}
+        self.objects: dict[str, list[dict]] = {}
         self.lock = threading.Lock()
+        self._vid_counter = itertools.count(1)
         parent = self
 
+        def _new_vid() -> str:
+            return f"v{next(parent._vid_counter):08d}{uuid.uuid4().hex[:8]}"
+
+        def _new_ts() -> datetime:
+            # Monotonic, deterministic timestamps so newest-first ordering is stable.
+            return datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=next(parent._vid_counter))
+
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
+            def _query(self) -> dict[str, list[str]]:
+                return parse_qs(urlparse(self.path).query, keep_blank_values=True)
+
+            def _key_and_parts(self) -> tuple[list[str], dict[str, list[str]]]:
                 parsed = urlparse(self.path)
                 parts = parsed.path.lstrip("/").split("/", 1)
+                return parts, parse_qs(parsed.query, keep_blank_values=True)
+
+            def _latest(self, key: str) -> dict | None:
+                versions = parent.objects.get(key) or []
+                return versions[-1] if versions else None
+
+            def do_GET(self):
+                parsed = urlparse(self.path)
+                parts, query = self._key_and_parts()
                 if parts[0] != parent.bucket:
                     self._xml_error(404, "NoSuchBucket", "Bucket not found")
                     return
@@ -532,61 +755,147 @@ class LocalS3WormServer:
                     self.wfile.write(body)
                     return
                 key = parts[1] if len(parts) > 1 else ""
+                if not key and "versions" in query:
+                    self._list_versions(query.get("prefix", [""])[0])
+                    return
+                if not key and "retention" in query:
+                    self._xml_error(400, "InvalidRequest", "Retention requires a key")
+                    return
+                version_id = query.get("versionId", [None])[0]
                 with parent.lock:
-                    item = parent.objects.get(key)
-                if not item:
+                    if version_id:
+                        item = next((v for v in (parent.objects.get(key) or []) if v["vid"] == version_id), None)
+                    else:
+                        item = self._latest(key)
+                if not item or item.get("delete_marker"):
                     self._xml_error(404, "NoSuchKey", "Key not found")
+                    return
+                if "retention" in query:
+                    if item.get("mode") not in ("GOVERNANCE", "COMPLIANCE"):
+                        self._xml_error(404, "NoSuchObjectLockConfiguration",
+                                        "The specified object does not have an Object Lock configuration")
+                        return
+                    body = (
+                        '<?xml version="1.0" encoding="UTF-8"?>'
+                        '<Retention xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+                        f'<Mode>{item["mode"]}</Mode>'
+                        f'<RetainUntilDate>{item["retain_until"]}</RetainUntilDate>'
+                        '</Retention>'
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/xml")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                     return
                 data = item["body"]
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("ETag", f'"{item["etag"]}"')
-                self.send_header("x-amz-object-lock-mode", item["mode"])
-                self.send_header("x-amz-object-lock-retain-until-date", item["retain_until"])
+                self.send_header("x-amz-version-id", item["vid"])
+                if item.get("mode"):
+                    self.send_header("x-amz-object-lock-mode", item["mode"])
+                    self.send_header("x-amz-object-lock-retain-until-date", item["retain_until"])
                 self.end_headers()
                 self.wfile.write(data)
 
+            def _list_versions(self, prefix: str):
+                with parent.lock:
+                    entries = [
+                        (key, v)
+                        for key, versions in parent.objects.items()
+                        if key.startswith(prefix)
+                        for v in versions
+                    ]
+                entries.sort(key=lambda kv: kv[1].get("created") or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+                root = ET.Element("ListVersionsResult", xmlns="http://s3.amazonaws.com/doc/2006-03-01/")
+                ET.SubElement(root, "Name").text = parent.bucket
+                ET.SubElement(root, "Prefix").text = prefix
+                ET.SubElement(root, "IsTruncated").text = "false"
+                seen_latest: set[str] = set()
+                for key, v in entries:
+                    if key not in seen_latest:
+                        is_latest = "true"
+                        seen_latest.add(key)
+                    else:
+                        is_latest = "false"
+                    ts = (v.get("created") or datetime.min.replace(tzinfo=timezone.utc)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                    if v.get("delete_marker"):
+                        el = ET.SubElement(root, "DeleteMarker")
+                        ET.SubElement(el, "Key").text = key
+                        ET.SubElement(el, "VersionId").text = v["vid"]
+                        ET.SubElement(el, "IsLatest").text = is_latest
+                        ET.SubElement(el, "LastModified").text = ts
+                        continue
+                    el = ET.SubElement(root, "Version")
+                    ET.SubElement(el, "Key").text = key
+                    ET.SubElement(el, "VersionId").text = v["vid"]
+                    ET.SubElement(el, "IsLatest").text = is_latest
+                    ET.SubElement(el, "LastModified").text = ts
+                    ET.SubElement(el, "ETag").text = f'"{v["etag"]}"'
+                    ET.SubElement(el, "Size").text = str(len(v["body"]))
+                    ET.SubElement(el, "StorageClass").text = "STANDARD"
+                payload = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/xml")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
             def do_PUT(self):
                 parsed = urlparse(self.path)
-                parts = parsed.path.lstrip("/").split("/", 1)
+                parts, _query = self._key_and_parts()
                 if parts[0] != parent.bucket or len(parts) < 2:
                     self._xml_error(404, "NoSuchBucket", "Invalid target")
                     return
                 key = parts[1]
-                with parent.lock:
-                    existing = parent.objects.get(key)
-                if existing and existing["mode"] in ("GOVERNANCE", "COMPLIANCE"):
-                    self._xml_error(403, "AccessDenied", "Object Lock prevents overwrite while retained")
-                    return
                 length = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(length) if length else b""
                 mode = self.headers.get("x-amz-object-lock-mode", "")
                 retain_until = self.headers.get("x-amz-object-lock-retain-until-date", "")
-                if mode not in ("GOVERNANCE", "COMPLIANCE") or not retain_until:
-                    self._xml_error(400, "InvalidRequest", "Object Lock headers required")
+                if bool(mode) != bool(retain_until) or (mode and mode not in ("GOVERNANCE", "COMPLIANCE")):
+                    self._xml_error(400, "InvalidRequest", "Valid Object Lock headers required when supplied")
                     return
+                # Real S3: a PUT with write access always succeeds as a NEW version,
+                # even when the latest version is retained. The retained version stays
+                # untouched; only a pinned read reveals the shadowing.
                 etag = hashlib.md5(body).hexdigest()
+                vid = _new_vid()
+                created = _new_ts()
                 with parent.lock:
-                    parent.objects[key] = {
+                    parent.objects.setdefault(key, []).append({
+                        "vid": vid,
                         "body": body,
                         "etag": etag,
                         "mode": mode,
                         "retain_until": retain_until,
-                    }
+                        "created": created,
+                    })
                 self.send_response(200)
                 self.send_header("ETag", f'"{etag}"')
+                self.send_header("x-amz-version-id", vid)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
             def do_DELETE(self):
-                parsed = urlparse(self.path)
-                parts = parsed.path.lstrip("/").split("/", 1)
+                parts, query = self._key_and_parts()
                 key = parts[1] if len(parts) > 1 else ""
+                version_id = query.get("versionId", [None])[0]
                 with parent.lock:
-                    item = parent.objects.get(key)
-                if item and item["mode"] in ("GOVERNANCE", "COMPLIANCE"):
-                    self._xml_error(403, "AccessDenied", "Object Lock prevents deletion while retained")
-                    return
+                    versions = parent.objects.get(key) or []
+                    if version_id:
+                        item = next((v for v in versions if v["vid"] == version_id), None)
+                        if item is None:
+                            self._xml_error(404, "NoSuchVersion", "Version not found")
+                            return
+                        if item.get("mode") in ("GOVERNANCE", "COMPLIANCE"):
+                            self._xml_error(403, "AccessDenied", "Object Lock prevents deletion while retained")
+                            return
+                        versions.remove(item)
+                    else:
+                        # Real S3: deleting without a version id inserts a delete marker
+                        # (shadowing), it does not touch retained versions.
+                        versions.append({"vid": _new_vid(), "delete_marker": True, "created": _new_ts()})
                 self.send_response(204)
                 self.end_headers()
 
@@ -653,9 +962,35 @@ def _run_self_test() -> int:
             assert verified == expected == 2
             assert (dst / "nested" / "b.txt").read_text() == "beta"
 
+            # --- Shadow-attack regression (mirrors live AWS S3 findings 2026-12-20) ---
+            # An attacker with plain write access cannot delete or modify retained
+            # versions, but CAN shadow the latest version: new unretained versions,
+            # delete markers, and a garbage manifest on top. Pinned restores must
+            # ignore all of it and recover the authentic snapshot.
+            raw = make_s3_client(cfg)
+            vault.upload_snapshot(src, "snap-shadow")
+            raw.put_object(Bucket=cfg.bucket, Key="snap-shadow/a.txt", Body=b"shadow-tampered")
+            raw.delete_object(Bucket=cfg.bucket, Key="snap-shadow/nested/b.txt")
+            raw.put_object(Bucket=cfg.bucket, Key="snap-shadow/_manifest.sha256.json",
+                           Body=b'{"forged": "manifest"}')
+            assert vault.attempt_locked_delete("snap-shadow/a.txt"), "pinned retained version was deletable"
+            assert vault.attempt_locked_overwrite("snap-shadow/a.txt"), "pinned retained version was mutable"
+            shadow_dst = base / "dst-shadow"
+            s_verified, s_expected = vault.restore_snapshot("snap-shadow", shadow_dst)
+            assert s_verified == s_expected == 2
+            assert (shadow_dst / "a.txt").read_text() == "alpha"
+            assert (shadow_dst / "nested" / "b.txt").read_text() == "beta"
+            # A wrong key must still fail even with version history to walk.
+            wrong_key_vault = WormVault(provider, manifest_key=b"y" * 48)
+            try:
+                wrong_key_vault.restore_snapshot("snap-shadow", base / "dst-shadow-wrongkey")
+                raise AssertionError("wrong-key restore of shadowed snapshot was accepted")
+            except RuntimeError as exc:
+                assert "signature" in str(exc).lower()
+
             # Forged manifest
             with srv.lock:
-                srv.objects["snap-1/_manifest.sha256.json"]["body"] = b'{"a.txt": "' + b"0" * 64 + b'"}'
+                srv.objects["snap-1/_manifest.sha256.json"][-1]["body"] = b'{"a.txt": "' + b"0" * 64 + b'"}'
             try:
                 vault.restore_snapshot("snap-1", base / "dst-tampered")
                 raise AssertionError("tampered manifest was accepted")
@@ -702,7 +1037,7 @@ def _run_self_test() -> int:
         assert local_verified == local_expected == 2
         assert (local_dst / "nested" / "b.txt").read_text() == "beta"
 
-    print("[PASS] worm_vault self-test verified S3 Object Lock and local filesystem providers, delete/overwrite rejection, manifest signing, and nested SHA-256 restore")
+    print("[PASS] worm_vault self-test verified S3 Object Lock and local filesystem providers, pinned-version restore under shadow attack, delete/overwrite rejection, manifest signing, and nested SHA-256 restore")
     return 0
 
 
@@ -746,7 +1081,11 @@ def main() -> int:
         return 0
     if args.command == "backup":
         manifest = vault.upload_snapshot(args.source, args.prefix)
-        print(f"Backed up {len(manifest)} file(s) to {provider.provider_name}/{args.prefix.strip('/')} ({cfg.mode}, {cfg.retain_days}d)")
+        clean_prefix = args.prefix.strip("/")
+        pinned = vault._versions.get(f"{clean_prefix}/_manifest.sha256.json")
+        print(f"Backed up {len(manifest)} file(s) to {provider.provider_name}/{clean_prefix} ({cfg.mode}, {cfg.retain_days}d)")
+        if pinned:
+            print(f"Manifest version id: {pinned} (record this; restores pin by version and recover authentic manifests from version history)")
         return 0
     if args.command == "restore":
         verified, expected = vault.restore_snapshot(args.prefix, args.dest)
