@@ -1,0 +1,82 @@
+title: LOLBAS Download and Proxy Execution
+id: c3ab85dc-84f1-425a-bb50-4ad58bddbaf6
+status: test
+description: Detects abuse of built-in Windows binaries (LOLBAS) to download payloads or proxy-execute code (MITRE T1105, T1218). Command-line indicators are matched independently of the binary name so renamed copies and stripped PE headers still alert; mshta and msiexec also match PE OriginalFileName for renamed binaries.
+references:
+    - https://attack.mitre.org/techniques/T1105/
+    - https://attack.mitre.org/techniques/T1218/
+    - https://lolbas-project.github.io/
+author: BASTION
+date: 2026-12-20
+tags:
+    - attack.command_and_control
+    - attack.t1105
+    - attack.defense_evasion
+    - attack.t1218
+    - attack.t1218.005
+    - attack.t1218.010
+    - attack.t1218.011
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection_certutil_download:
+        CommandLine|contains|all:
+            - '-urlcache'
+            - '-f'
+    selection_certutil_decode:
+        CommandLine|contains:
+            - '-decode'
+            - '-decodehex'
+    selection_bitsadmin:
+        CommandLine|contains:
+            - '/transfer'
+            - '/download'
+            - '/addfile'
+    selection_mshta:
+        Image|endswith: '\mshta.exe'
+        CommandLine|contains:
+            - 'http://'
+            - 'https://'
+            - 'vbscript:'
+            - 'javascript:'
+    selection_mshta_renamed:
+        OriginalFileName: 'mshta.exe'
+        CommandLine|contains:
+            - 'http://'
+            - 'https://'
+            - 'vbscript:'
+            - 'javascript:'
+    selection_rundll32:
+        CommandLine|contains:
+            - 'javascript:'
+            - 'url.dll,OpenURL'
+            - 'shdocvw.dll,OpenURL'
+            - 'advpack.dll,RegisterOCX'
+            - 'ieadvpack.dll,RegisterOCX'
+            - 'zipfldr.dll,RouteTheCall'
+    selection_regsvr32:
+        CommandLine|contains|all:
+            - '/i:'
+            - 'scrobj.dll'
+    selection_msiexec_remote:
+        Image|endswith: '\msiexec.exe'
+        CommandLine|contains:
+            - 'http://'
+            - 'https://'
+    ps_download_method:
+        CommandLine|contains:
+            - 'DownloadString'
+            - 'DownloadFile'
+            - 'Start-BitsTransfer'
+            - 'Net.WebClient'
+            - 'Invoke-WebRequest'
+    ps_download_url:
+        CommandLine|contains:
+            - 'http://'
+            - 'https://'
+    condition: 1 of selection_* or (ps_download_method and ps_download_url)
+level: high
+falsepositives:
+    - Administrative scripts using Invoke-WebRequest, certutil cache maintenance, or bitsadmin jobs — allowlist by signer, source host, and change window.
+    - Software installers pulling MSI packages from vendor URLs.

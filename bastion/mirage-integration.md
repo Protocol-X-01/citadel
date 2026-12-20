@@ -13,6 +13,8 @@ Verified against `~/MIRAGE/internal/sentinel/sentinel.go` (`score()`):
 | `sensitive_query_probe` | +35 | Same as path probe | Log; escalates when combined |
 | `automation_or_missing_user_agent` | +25 | Suricata scanner-UA rules (`sqlmap`/`nikto`/`masscan`) | Never divert on this alone (startup rejects rate/UA-only thresholds) |
 | `large_body_upload` | +25 | `T1567` / Suricata large HTTP upload (`>= 1 MiB` when trusted length is forwarded) | Escalates body-bearing probes to **403** (`deny`) |
+| `chunked_upload` | +10 | Chunked transfer encoding carries no Content-Length, so it bypasses length-based upload scoring; the NGINX body cap still applies | Below threshold alone; escalates when combined with rate or probe signals |
+| `ambiguous_framing_headers` | +35 | Content-Length + Transfer-Encoding together is a request-smuggling precursor (NGINX rejects it with 400 in the bundled stack) | Escalates probes to threshold; body-bearing crossers get **403** (`deny`) |
 | `request_rate_threshold` | +25 (config) | Edge rate limiter 429s; NetFlow/aggregate alerts | Shed load; escalates a sensitive probe to the 60 threshold; returning evicted peers retain penalty via count-aware ban list |
 | `rate_state_capacity_open` | 0 | Capacity alert if rate state cannot track a peer | Ops alert: investigate saturation |
 

@@ -24,14 +24,14 @@ python3 testing/mock_attack.py --scenario full
 | Component | Path | Purpose |
 |---|---|---|
 | Blueprint | [`BLUEPRINT.md`](BLUEPRINT.md) | Full architecture: identity, edge, endpoint, segmentation & egress (anti-exfiltration core), immutable backups, detection, recovery, MIRAGE fit, and current-threat-climate notes (WSJ, Dec 2026) |
-| Detection pack | [`detections/`](detections/) | 10 Sigma rules (T1490, T1486, T1003.001, T1071, T1071.004, T1021, T1562, T1567, T1489), YARA hunt rules, and Suricata C2/exfiltration rules — deploy in audit mode and tune allowlists before enforcing |
+| Detection pack | [`detections/`](detections/) | 11 Sigma rules (T1490, T1486, T1003.001, T1071, T1071.004, T1021, T1562, T1567, T1489, T1105, T1218), YARA hunt rules, and Suricata C2/exfiltration rules — deploy in audit mode and tune allowlists before enforcing |
 | Audit | [`audit/`](audit/) | CVE & attack-history checklist (CISA KEV ransomware-flagged first) + asset inventory template (CSV) |
 | Playbooks | [`playbooks/`](playbooks/) | Incident response (contain → preserve → eradicate → recover) and degraded operations (manual payroll/payments, offline call tree, insurance/vendor/retainer checks) |
 | MIRAGE integration | [`mirage-integration.md`](mirage-integration.md) | How the separate MIRAGE deception gateway (edge scoring → Labyrinth decoy) plugs in; signal mapping and shadow→enforce pilot gates |
 | Enterprise layer | [`enterprise/`](enterprise/) | Governance & RACI, framework control mapping (CIS/NIST/ISO), metrics with red/amber/green thresholds & maturity model, phased implementation roadmap with acceptance gates, vendor/insurance contract requirements, tabletop exercise script, risk-register template |
 | Mock attack test | [`testing/mock_attack.py`](testing/mock_attack.py) | Benign ransomware-behavior simulator (dummy files, loopback sink, synthetic telemetry — no malware) with three scenarios: `full` (all 7 detections must fire), `benign` (false-positive control — zero alerts), `slow` (low-and-slow under thresholds — documents detection limits). `python3 testing/mock_attack.py --scenario full\|benign\|slow` |
 | SIEM & env adapter | [`integrations/`](integrations/) | Host telemetry probe (`env_probe.py`) and universal `pySigma` compiler (`siem_export.py`) targeting ECS, Sysmon, Splunk, KQL, and Wazuh |
-| Engine verification | [`testing/verify_detections.py`](testing/verify_detections.py) | Compiles all 10 Sigma rules across 5 SIEM profiles, validates positive/negative fixtures, compiles YARA with `yara-python`, and checks Suricata syntax/SIDs |
+| Engine verification | [`testing/verify_detections.py`](testing/verify_detections.py) | Compiles all 11 Sigma rules across 5 SIEM profiles, validates positive/negative fixtures, compiles YARA with `yara-python`, and checks Suricata syntax/SIDs |
 
 ## Core principles
 
@@ -54,7 +54,7 @@ MIRAGE (`~/MIRAGE`) is a separate Protocol-X project — a Go/NGINX defensive de
 
 ## Status & roadmap
 
-- **Current detection pack:** 10 Sigma rules (covering process creation, PE `OriginalFileName`, file events, DNS, and service state), 2 YARA hunt files, and 2 Suricata rule files, paired with the `mock_attack.py` verification suite (`full`, `benign`, `slow`) and enterprise Maturity Level 3 operational targets.
+- **Current detection pack:** 11 Sigma rules (covering process creation, PE `OriginalFileName`, LOLBAS command-line abuse, file events, DNS, and service state), 2 YARA hunt files, and 2 Suricata rule files, paired with the `mock_attack.py` verification suite (`full`, `benign`, `slow`) and enterprise Maturity Level 3 operational targets.
 - **Next:** shadow-mode detections in a real environment → tune false positives → MIRAGE enforcement pilot. Offensive-model assistance (controlled adversary emulation in an isolated lab, per the blueprint's Tier rules) is planned as a follow-up improvement loop, not part of v1.0.0.
 
 ## Copyright

@@ -336,10 +336,12 @@ def run_worm_phase():
                 secret_key="citadel-test-secret",
             )
             client = make_s3_client(cfg)
-            vault = S3WormVault(client, cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
+            vault = S3WormVault(client, cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days,
+                                manifest_key=b"citadel-worm-exercise-manifest-key-0123456789")
             prefix = "snapshot-v1"
             vault.upload_snapshot(estate, prefix)
             delete_blocked = vault.attempt_locked_delete(f"{prefix}/record_00.txt")
+            overwrite_blocked = vault.attempt_locked_overwrite(f"{prefix}/record_00.txt")
             locked = apply_imitation_lock(estate)
             alerts, intact_before = detect(
                 estate,
@@ -353,6 +355,7 @@ def run_worm_phase():
             _, intact_after = detect(estate, manifest)
             ok = (
                 delete_blocked
+                and overwrite_blocked
                 and len(locked) == len(manifest)
                 and intact_before == 0
                 and verified == expected == len(manifest)
@@ -362,6 +365,7 @@ def run_worm_phase():
             )
             print(
                 f"[worm] S3 Object Lock GOVERNANCE delete_blocked={delete_blocked} "
+                f"overwrite_blocked={overwrite_blocked} "
                 f"restored={verified}/{expected} intact_after={intact_after}/{len(manifest)} "
                 f"correlated_alerts={len(alerts)}"
             )

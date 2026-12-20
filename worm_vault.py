@@ -7,6 +7,7 @@ import base64
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -29,6 +30,7 @@ class WormConfig:
     retain_days: int = 30
     access_key: str | None = None
     secret_key: str | None = None
+    manifest_key: str | None = None
 
     @classmethod
     def from_env(cls) -> "WormConfig":
@@ -46,6 +48,7 @@ class WormConfig:
             retain_days=int(os.environ.get("CITADEL_WORM_RETAIN_DAYS", "30")),
             access_key=os.environ.get("AWS_ACCESS_KEY_ID"),
             secret_key=os.environ.get("AWS_SECRET_ACCESS_KEY"),
+            manifest_key=os.environ.get("CITADEL_WORM_MANIFEST_KEY"),
         )
 
 
@@ -65,13 +68,29 @@ def make_s3_client(cfg: WormConfig):
 class S3WormVault:
     """Stores and restores SHA-256 verified snapshots in an S3 Object Lock bucket."""
 
-    def __init__(self, client, bucket: str, mode: str = "GOVERNANCE", retain_days: int = 30):
+    def __init__(self, client, bucket: str, mode: str = "GOVERNANCE", retain_days: int = 30,
+                 manifest_key: bytes | None = None):
         if mode not in ("GOVERNANCE", "COMPLIANCE"):
             raise ValueError(f"Invalid Object Lock mode: {mode!r}")
+        if manifest_key is not None and len(manifest_key) < 32:
+            raise ValueError("manifest_key must be at least 32 bytes")
         self.client = client
         self.bucket = bucket
         self.mode = mode
         self.retain_days = retain_days
+        self.manifest_key = manifest_key
+
+    def _require_manifest_key(self) -> bytes:
+        # Object Lock stops deletion, but a writer with put permissions can still
+        # add a new (malicious) object version on a versioned bucket. The HMAC
+        # manifest signature is what lets a restore reject forged metadata, so
+        # backup and restore fail closed without a key.
+        if not self.manifest_key:
+            raise RuntimeError(
+                "Manifest signing key required: set CITADEL_WORM_MANIFEST_KEY (>=32 bytes) "
+                "so restores can authenticate snapshot metadata"
+            )
+        return self.manifest_key
 
     def verify_object_lock_enabled(self) -> None:
         resp = self.client.get_object_lock_configuration(Bucket=self.bucket)
@@ -81,6 +100,7 @@ class S3WormVault:
 
     def upload_snapshot(self, estate_dir: Path, prefix: str) -> dict[str, str]:
         self.verify_object_lock_enabled()
+        key = self._require_manifest_key()
         retain_until = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
         manifest: dict[str, str] = {}
         clean_prefix = prefix.strip("/")
@@ -110,6 +130,16 @@ class S3WormVault:
             ObjectLockMode=self.mode,
             ObjectLockRetainUntilDate=retain_until,
         )
+        sig_bytes = hmac.new(key, manifest_bytes, hashlib.sha256).hexdigest().encode("ascii")
+        sig_b64 = base64.b64encode(hashlib.sha256(sig_bytes).digest()).decode("ascii")
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=f"{clean_prefix}/_manifest.sha256.json.sig",
+            Body=sig_bytes,
+            ChecksumSHA256=sig_b64,
+            ObjectLockMode=self.mode,
+            ObjectLockRetainUntilDate=retain_until,
+        )
         return manifest
 
     def attempt_locked_delete(self, key: str) -> bool:
@@ -121,10 +151,29 @@ class S3WormVault:
             code = exc.response.get("Error", {}).get("Code", "")
             return code in ("AccessDenied", "ObjectLocked", "403")
 
+    def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
+        """Verify an attacker cannot overwrite an Object-Locked snapshot object. Returns True if blocked."""
+        try:
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=payload)
+            return False
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            return code in ("AccessDenied", "ObjectLocked", "403")
+
     def restore_snapshot(self, prefix: str, target_dir: Path) -> tuple[int, int]:
+        # Re-verify the lock at restore time: a bucket whose Object Lock was
+        # disabled after backup must not be treated as a WORM source.
+        self.verify_object_lock_enabled()
+        key = self._require_manifest_key()
         clean_prefix = prefix.strip("/")
         manifest_obj = self.client.get_object(Bucket=self.bucket, Key=f"{clean_prefix}/_manifest.sha256.json")
-        manifest: dict[str, str] = json.loads(manifest_obj["Body"].read().decode("utf-8"))
+        manifest_bytes = manifest_obj["Body"].read()
+        sig_obj = self.client.get_object(Bucket=self.bucket, Key=f"{clean_prefix}/_manifest.sha256.json.sig")
+        supplied_sig = sig_obj["Body"].read().decode("ascii").strip()
+        expected_sig = hmac.new(key, manifest_bytes, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected_sig, supplied_sig):
+            raise RuntimeError(f"Manifest signature verification failed for prefix {prefix!r}: snapshot metadata is not authentic")
+        manifest: dict[str, str] = json.loads(manifest_bytes.decode("utf-8"))
         target_root = target_dir.resolve()
         target_root.mkdir(parents=True, exist_ok=True)
         for p in target_root.rglob("*"):
@@ -148,8 +197,9 @@ class S3WormVault:
 class LocalS3WormServer:
     """In-process S3 Object Lock server for exercising real boto3 S3 WORM workflows offline."""
 
-    def __init__(self, bucket: str = "citadel-worm-vault"):
+    def __init__(self, bucket: str = "citadel-worm-vault", object_lock_enabled: bool = True):
         self.bucket = bucket
+        self.object_lock_enabled = object_lock_enabled
         self.objects: dict[str, dict] = {}
         self.lock = threading.Lock()
         parent = self
@@ -162,10 +212,11 @@ class LocalS3WormServer:
                     self._xml_error(404, "NoSuchBucket", "Bucket not found")
                     return
                 if "object-lock" in parsed.query:
+                    state = "Enabled" if parent.object_lock_enabled else "Disabled"
                     body = (
                         '<?xml version="1.0" encoding="UTF-8"?>'
                         '<ObjectLockConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
-                        '<ObjectLockEnabled>Enabled</ObjectLockEnabled>'
+                        f'<ObjectLockEnabled>{state}</ObjectLockEnabled>'
                         '</ObjectLockConfiguration>'
                     ).encode("utf-8")
                     self.send_response(200)
@@ -196,6 +247,14 @@ class LocalS3WormServer:
                     self._xml_error(404, "NoSuchBucket", "Invalid target")
                     return
                 key = parts[1]
+                # Stricter than live S3 (which versioning allows as a new
+                # version): the exercise server refuses to replace a retained
+                # object at all, so overwrite attacks are provably blocked here.
+                with parent.lock:
+                    existing = parent.objects.get(key)
+                if existing and existing["mode"] in ("GOVERNANCE", "COMPLIANCE"):
+                    self._xml_error(403, "AccessDenied", "Object Lock prevents overwrite while retained")
+                    return
                 length = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(length) if length else b""
                 mode = self.headers.get("x-amz-object-lock-mode", "")
@@ -273,15 +332,57 @@ def _run_self_test() -> int:
                 access_key="test",
                 secret_key="test-secret",
             )
-            vault = S3WormVault(make_s3_client(cfg), cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
+            manifest_key = b"citadel-self-test-manifest-key-0123456789abcdef"
+            vault = S3WormVault(make_s3_client(cfg), cfg.bucket, mode=cfg.mode,
+                                retain_days=cfg.retain_days, manifest_key=manifest_key)
             manifest = vault.upload_snapshot(src, "snap-1")
             assert len(manifest) == 2
             assert vault.attempt_locked_delete("snap-1/a.txt")
+            assert vault.attempt_locked_overwrite("snap-1/a.txt")
             dst = base / "dst"
             verified, expected = vault.restore_snapshot("snap-1", dst)
             assert verified == expected == 2
             assert (dst / "nested" / "b.txt").read_text() == "beta"
-    print("[PASS] worm_vault self-test verified Object Lock, delete rejection, and nested SHA-256 restore")
+
+            # Forged manifest (simulates a compromised writer adding a new
+            # version on a versioned bucket): the HMAC signature must reject it.
+            with srv.lock:
+                srv.objects["snap-1/_manifest.sha256.json"]["body"] = b'{"a.txt": "' + b"0" * 64 + b'"}'
+            try:
+                vault.restore_snapshot("snap-1", base / "dst-tampered")
+                raise AssertionError("tampered manifest was accepted")
+            except RuntimeError as exc:
+                assert "signature" in str(exc).lower()
+
+            # Wrong signing key must also fail closed.
+            wrong = S3WormVault(make_s3_client(cfg), cfg.bucket, mode=cfg.mode,
+                                retain_days=cfg.retain_days, manifest_key=b"x" * 48)
+            try:
+                wrong.restore_snapshot("snap-1", base / "dst-wrong-key")
+                raise AssertionError("wrong-key restore was accepted")
+            except RuntimeError as exc:
+                assert "signature" in str(exc).lower()
+
+            # A bucket whose Object Lock was disabled after backup must not be
+            # trusted as a WORM restore source.
+            srv.object_lock_enabled = False
+            try:
+                vault.restore_snapshot("snap-1", base / "dst-unlocked")
+                raise AssertionError("restore from lock-disabled bucket was accepted")
+            except RuntimeError as exc:
+                assert "objectlockenabled" in str(exc).lower()
+            srv.object_lock_enabled = True
+
+            # Missing signing key must fail closed on backup and restore.
+            unkeyed = S3WormVault(make_s3_client(cfg), cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
+            for op in (lambda: unkeyed.upload_snapshot(src, "snap-2"),
+                       lambda: unkeyed.restore_snapshot("snap-1", base / "dst-unkeyed")):
+                try:
+                    op()
+                    raise AssertionError("unkeyed vault operation was accepted")
+                except RuntimeError as exc:
+                    assert "signing key" in str(exc).lower()
+    print("[PASS] worm_vault self-test verified Object Lock, delete/overwrite rejection, manifest signing, and nested SHA-256 restore")
     return 0
 
 
@@ -310,7 +411,11 @@ def main() -> int:
         return 2
 
     cfg = WormConfig.from_env()
-    vault = S3WormVault(make_s3_client(cfg), cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
+    if args.command in ("backup", "restore"):
+        if not cfg.manifest_key or len(cfg.manifest_key) < 32:
+            parser.error("CITADEL_WORM_MANIFEST_KEY (>=32 bytes) is required for backup/restore so snapshot metadata is authenticated")
+    vault = S3WormVault(make_s3_client(cfg), cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days,
+                        manifest_key=cfg.manifest_key.encode("utf-8") if cfg.manifest_key else None)
     if args.command == "verify-bucket":
         vault.verify_object_lock_enabled()
         print(f"OK: bucket {cfg.bucket!r} has ObjectLockEnabled=Enabled")
