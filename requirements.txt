@@ -2,3 +2,7 @@ boto3>=1.40.0
 pyyaml>=6.0
 pysigma>=2.1.0
 yara-python>=4.5.0
+# WORM storage providers (each optional at runtime; installed so every
+# backend works out of the box):
+azure-storage-blob>=12.20.0
+google-cloud-storage>=2.18.0

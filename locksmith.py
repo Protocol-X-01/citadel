@@ -48,7 +48,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from worm_vault import LocalS3WormServer, S3WormVault, WormConfig, make_s3_client
+from worm_vault import LocalS3WormServer, S3WormProvider, WormVault, WormConfig, make_s3_client
 
 LOCK_SUFFIX = ".citadel-locked"
 MARKER = "LOCKED_BY_SIMULATION.txt"
@@ -336,8 +336,8 @@ def run_worm_phase():
                 secret_key="citadel-test-secret",
             )
             client = make_s3_client(cfg)
-            vault = S3WormVault(client, cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days,
-                                manifest_key=b"citadel-worm-exercise-manifest-key-0123456789")
+            provider = S3WormProvider(client, cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
+            vault = WormVault(provider, manifest_key=b"citadel-worm-exercise-manifest-key-0123456789")
             prefix = "snapshot-v1"
             vault.upload_snapshot(estate, prefix)
             delete_blocked = vault.attempt_locked_delete(f"{prefix}/record_00.txt")
