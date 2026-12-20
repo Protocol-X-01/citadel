@@ -1,7 +1,7 @@
 title: Exfiltration — Known Data Exfiltration Tools
 id: 8f2a6c1e-4b7d-4e2a-9c11-999999999999
 status: test
-description: Detects execution of known data exfiltration tools observed in ransomware intrusions (MITRE T1567). Ransomware gangs steal before they encrypt — seeing these tools outside of approved backup workflows is a high-signal alert.
+description: Detects execution of known data exfiltration tools observed in ransomware intrusions (MITRE T1567). Matches both binary paths and PE OriginalFileName to catch renamed binaries.
 references:
     - https://attack.mitre.org/techniques/T1567/
 author: BASTION
@@ -13,17 +13,25 @@ logsource:
     category: process_creation
     product: windows
 detection:
-    selection:
-        Image|contains:
-            - '\\rclone.exe'
-            - '\\FileZilla.exe'
-            - '\\WinSCP.exe'
-            - '\\MEGAcmd.exe'
-            - '\\AZCopy.exe'
-            - '\\Dropbox.exe'
-            - '\\s5cmd.exe'
-            - '\\Cyberduck.exe'
-    condition: selection
+    selection_image:
+        Image|endswith:
+            - '\rclone.exe'
+            - '\FileZilla.exe'
+            - '\WinSCP.exe'
+            - '\MEGAcmd.exe'
+            - '\AZCopy.exe'
+            - '\Dropbox.exe'
+            - '\s5cmd.exe'
+            - '\Cyberduck.exe'
+    selection_original:
+        OriginalFileName:
+            - 'rclone.exe'
+            - 'filezilla.exe'
+            - 'WinSCP.exe'
+            - 'MEGAcmd.exe'
+            - 'azcopy.exe'
+            - 's5cmd.exe'
+    condition: 1 of selection*
 level: high
 falsepositives:
     - Approved backup/sync workflows — allowlist by signer, source host, and destination.

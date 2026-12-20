@@ -13,7 +13,7 @@ Built entirely from public threat intel (CISA advisories, MITRE ATT&CK, publishe
 | Component | Path | Purpose |
 |---|---|---|
 | Blueprint | [`BLUEPRINT.md`](BLUEPRINT.md) | Full architecture: identity, edge, endpoint, segmentation & egress (anti-exfiltration core), immutable backups, detection, recovery, MIRAGE fit, and current-threat-climate notes (WSJ, Dec 2026) |
-| Detection pack | [`detections/`](detections/) | Sigma rules (T1490 shadow-copy deletion, T1486 mass encryption, T1003.001 LSASS dumping, T1071.004/T1567 DNS tunneling/DGA), YARA ransom-note markers, Suricata C2/edge rules — tune before enforcing |
+| Detection pack | [`detections/`](detections/) | 10 Sigma rules (T1490, T1486, T1003.001, T1071, T1071.004, T1021, T1562, T1567, T1489), YARA hunt rules, and Suricata C2/exfiltration rules — deploy in audit mode and tune allowlists before enforcing |
 | Audit | [`audit/`](audit/) | CVE & attack-history checklist (CISA KEV ransomware-flagged first) + asset inventory template (CSV) |
 | Playbooks | [`playbooks/`](playbooks/) | Incident response (contain → preserve → eradicate → recover) and degraded operations (manual payroll/payments, offline call tree, insurance/vendor/retainer checks) |
 | MIRAGE integration | [`mirage-integration.md`](mirage-integration.md) | How the separate MIRAGE deception gateway (edge scoring → Labyrinth decoy) plugs in; signal mapping and shadow→enforce pilot gates |
@@ -41,7 +41,7 @@ MIRAGE (`~/MIRAGE`) is a separate Protocol-X project — a Go/NGINX defensive de
 
 ## Status & roadmap
 
-- **Current detection pack:** 10 Sigma rules plus YARA and Suricata rules. The local harness checks sample detections and dummy-file integrity. Validate the installed rules with the telemetry and detection tools used in your environment. The enterprise readiness target is Maturity Level 3 sustained for two quarters (see enterprise metrics).
+- **Current detection pack:** 10 Sigma rules (covering process creation, PE `OriginalFileName`, file events, DNS, and service state), 2 YARA hunt files, and 2 Suricata rule files, paired with the `mock_attack.py` verification suite (`full`, `benign`, `slow`) and enterprise Maturity Level 3 operational targets.
 - **Next:** shadow-mode detections in a real environment → tune false positives → MIRAGE enforcement pilot. Offensive-model assistance (controlled adversary emulation in an isolated lab, per the blueprint's Tier rules) is planned as a follow-up improvement loop, not part of v1.0.0.
 
 ## Copyright
