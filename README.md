@@ -82,6 +82,8 @@ Verified against live AWS S3 Object Lock: a retained version cannot be deleted o
 
 Live-verified against Azure Blob Storage (December 2026): version-level immutability has the same shape. A `Locked` per-version policy rejects version deletes and policy deletes once active (activation takes up to 35 s), but an overwrite still creates a new shadow version on top (the shadow inherits the container's default retention, so it is delete-protected but becomes the latest read). Version-pinned restores returned authentic data through both data-shadow and manifest-shadow attacks, 7/7 files SHA-256 verified, and wrong HMAC keys failed closed.
 
+Live-verified against Backblaze B2 File Lock (December 2026) through the `s3` provider with a B2 S3-compatible endpoint: Object Lock is enabled at bucket create time (the console calls it compliance-only, yet the S3 API also accepted `GOVERNANCE` retentions). Shadow overwrites stacked new versions exactly as on AWS; version-pinned restores returned authentic data through data-shadow and manifest-shadow attacks (7/7 SHA-256 verified), pinned version deletes were rejected while retained, compliance retentions ignored the governance bypass header, and deletes succeeded after expiry. Note: B2 validates the `x-amz-checksum-sha256` header strictly and closes the connection on invalid values instead of returning a clean 4xx.
+
 Citadel defends in depth:
 
 1. **Pinned versions.** `upload_snapshot` records each object's backend version id (S3 VersionId, GCS generation, Azure blob version) inside the HMAC-signed manifest (v2). Restores read the pinned versions, so shadow versions and delete markers are invisible.
