@@ -329,11 +329,23 @@ class AzureBlobWormProvider(WormProvider):
             policy_mode=self._BlobImmutabilityPolicyMode.LOCKED if self.mode == "LOCKED" else self._BlobImmutabilityPolicyMode.UNLOCKED,
         )
         blob_client = self.container_client.get_blob_client(key)
-        resp = blob_client.upload_blob(
-            body,
-            overwrite=False,
-            immutability_policy=policy,
-        )
+        try:
+            resp = blob_client.upload_blob(
+                body,
+                overwrite=False,
+                immutability_policy=policy,
+            )
+        except Exception as exc:
+            code = getattr(exc, "error_code", None) or ""
+            if code == "ImmutableStorageWithVersioningIsNotEnabled":
+                raise RuntimeError(
+                    f"Container {self.container!r} does not support version-level immutability. "
+                    "Create the container with immutableStorageWithVersioning enabled "
+                    "(portal: 'Enable version-level immutability support'; ARM: properties.immutableStorageWithVersioning.enabled=true), "
+                    "or migrate an existing container with the object-level WORM migration "
+                    "(az storage container set-permission is not enough; use the begin_object_level_worm ARM operation)."
+                ) from exc
+            raise
         if isinstance(resp, dict):
             return resp.get("version_id") or None
         return getattr(resp, "version_id", None)
@@ -345,7 +357,7 @@ class AzureBlobWormProvider(WormProvider):
 
     def list_versions(self, key: str) -> list[str]:
         found = []
-        for blob in self.container_client.list_blobs(name_starts_with=key, versions=True):
+        for blob in self.container_client.list_blobs(name_starts_with=key, include=["versions"]):
             if blob.name == key and getattr(blob, "version_id", None):
                 found.append((getattr(blob, "creation_time", None) or datetime.min.replace(tzinfo=timezone.utc), blob.version_id))
         found.sort(key=lambda item: item[0], reverse=True)
@@ -355,7 +367,11 @@ class AzureBlobWormProvider(WormProvider):
         blob_client = self.container_client.get_blob_client(key)
         props = blob_client.get_blob_properties(version_id=version_id)
         policy = getattr(props, "immutability_policy", None)
-        if policy is None or getattr(policy, "mode", None) is None:
+        if isinstance(policy, dict):
+            mode = policy.get("policy_mode") or policy.get("mode")
+        else:
+            mode = getattr(policy, "mode", None) or getattr(policy, "policy_mode", None)
+        if policy is None or mode is None:
             raise RuntimeError(f"Pinned version of {key!r} has lost its immutability policy")
 
     def attempt_locked_delete(self, key: str, version_id: str | None = None) -> bool:

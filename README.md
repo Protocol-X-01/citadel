@@ -34,6 +34,12 @@ export CITADEL_WORM_MODE="GOVERNANCE"                              # or COMPLIAN
 # export CITADEL_AZURE_CONTAINER="your-container"
 # export CITADEL_AZURE_CONNECTION_STRING="DefaultEndpointsProtocol=https;..."
 # export CITADEL_WORM_MODE="LOCKED"
+# Container requirement: create the container with version-level immutability
+# support ("Enable version-level immutability support" in the portal, or ARM
+# properties.immutableStorageWithVersioning.enabled=true). Existing containers
+# need the one-way object-level WORM migration first. Blob versioning must be
+# enabled on the account. Note: policies take up to 35 s to activate after
+# upload; writes inside that window are not yet protected.
 
 # --- Google Cloud Storage (Object Retention, Locked mode) ---
 # export CITADEL_WORM_PROVIDER="gcs"
@@ -59,7 +65,7 @@ python3 worm_vault.py restore --prefix snapshot-2026-12-20 --dest /path/to/resto
 | Provider | Immutability mechanism | Env vars | Production-ready |
 |---|---|---|---|
 | `s3` | S3 Object Lock (`GOVERNANCE`/`COMPLIANCE`), delete+overwrite blocked while retained | `CITADEL_S3_BUCKET`, `CITADEL_S3_ENDPOINT`, `CITADEL_WORM_MODE` | ✓ AWS S3, MinIO, Ceph RGW, Wasabi, Backblaze B2, NetApp StorageGRID |
-| `azure` | Blob Immutability Policy (`Locked`), time-based retention | `CITADEL_AZURE_CONTAINER`, `CITADEL_AZURE_CONNECTION_STRING` | ✓ Azure Blob Storage with immutable storage enabled |
+| `azure` | Blob Immutability Policy (`Locked`/`Unlocked`) per version, time-based retention | `CITADEL_AZURE_CONTAINER`, `CITADEL_AZURE_CONNECTION_STRING` | ✓ Azure Blob Storage with version-level immutability support enabled on the container (create-time flag or object-level WORM migration) and blob versioning on the account |
 | `gcs` | Object Retention (`Locked`), retain-until date | `CITADEL_GCS_BUCKET`, `CITADEL_GCS_PROJECT_ID` | ✓ Google Cloud Storage with Object Retention Lock |
 | `local` | `chmod 0444` only — **NOT real WORM**, root can bypass | `CITADEL_LOCAL_ROOT` | ✗ workflow testing only |
 
@@ -68,6 +74,8 @@ All providers share the same HMAC-signed manifest workflow: restores re-verify t
 ### Version-pinned restore (shadow-attack defense)
 
 Verified against live AWS S3 Object Lock: a retained version cannot be deleted or modified, but any principal with plain write access (`s3:PutObject`) can **shadow** it — stack a new, unretained version (or a delete marker) on top so the latest read returns attacker data. Per-object locks alone do not stop this; restore availability would break even though the authentic data survives underneath.
+
+Live-verified against Azure Blob Storage (December 2026): version-level immutability has the same shape. A `Locked` per-version policy rejects version deletes and policy deletes once active (activation takes up to 35 s), but an overwrite still creates a new shadow version on top (the shadow inherits the container's default retention, so it is delete-protected but becomes the latest read). Version-pinned restores returned authentic data through both data-shadow and manifest-shadow attacks, 7/7 files SHA-256 verified, and wrong HMAC keys failed closed.
 
 Citadel defends in depth:
 
