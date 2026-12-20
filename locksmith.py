@@ -47,6 +47,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from worm_vault import LocalS3WormServer, S3WormVault, WormConfig, make_s3_client
+
 LOCK_SUFFIX = ".citadel-locked"
 MARKER = "LOCKED_BY_SIMULATION.txt"
 KEY = 0x5A  # simulator-only; used to scramble/unscramble TEST dummies on purpose
@@ -205,6 +207,17 @@ def detect(estate, estate_manifest, telemetry=None):
         alerts.append("[T1489] service stop — backup/recovery services "
                       "(synthetic telemetry, not executed)")
 
+    # Cross-layer MIRAGE edge correlation (Sentinel JSON audit events).
+    mirage_events = [e for e in (telemetry or []) if e.get("type") == "mirage_audit"]
+    for ev in mirage_events:
+        reasons = set(ev.get("reasons") or [])
+        if "encoded_path_probe" in reasons:
+            alerts.append("[T1190] MIRAGE edge encoded traversal probe correlated")
+        if "large_body_upload" in reasons:
+            alerts.append("[T1567] MIRAGE edge large upload (>=1 MiB) correlated")
+        if "request_rate_threshold" in reasons:
+            alerts.append("[T1499] MIRAGE edge rate threshold correlated")
+
     intact = sum(1 for name, digest in estate_manifest.items()
                  if (estate / name).exists() and sha256(estate / name) == digest)
     return alerts, intact
@@ -307,7 +320,57 @@ def run_late_phase(base_url, estate, manifest, vault):
     return verdict_ok, contacted, len(alerts), intact_after
 
 
+def run_worm_phase():
+    """Verify S3 Object Lock WORM snapshot, delete rejection, and SHA-256 restore."""
+    with tempfile.TemporaryDirectory(prefix="citadel-worm-") as tmp:
+        base = Path(tmp)
+        estate, manifest = build_estate(base)
+        with LocalS3WormServer(bucket="citadel-worm-vault") as s3_srv:
+            cfg = WormConfig(
+                bucket="citadel-worm-vault",
+                endpoint_url=s3_srv.endpoint_url,
+                mode="GOVERNANCE",
+                retain_days=30,
+                access_key="citadel-test",
+                secret_key="citadel-test-secret",
+            )
+            client = make_s3_client(cfg)
+            vault = S3WormVault(client, cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
+            prefix = "snapshot-v1"
+            vault.upload_snapshot(estate, prefix)
+            delete_blocked = vault.attempt_locked_delete(f"{prefix}/record_00.txt")
+            locked = apply_imitation_lock(estate)
+            alerts, intact_before = detect(
+                estate,
+                manifest,
+                telemetry=[
+                    {"type": "mirage_audit", "reasons": ["encoded_path_probe", "large_body_upload"]},
+                    {"type": "shadow_copy_delete"},
+                ],
+            )
+            verified, expected = vault.restore_snapshot(prefix, estate)
+            _, intact_after = detect(estate, manifest)
+            ok = (
+                delete_blocked
+                and len(locked) == len(manifest)
+                and intact_before == 0
+                and verified == expected == len(manifest)
+                and intact_after == len(manifest)
+                and any("[T1190]" in a for a in alerts)
+                and any("[T1567]" in a for a in alerts)
+            )
+            print(
+                f"[worm] S3 Object Lock GOVERNANCE delete_blocked={delete_blocked} "
+                f"restored={verified}/{expected} intact_after={intact_after}/{len(manifest)} "
+                f"correlated_alerts={len(alerts)}"
+            )
+            print("[worm] VERDICT:", "WORM-VERIFIED" if ok else "FAIL")
+            return ok
+
+
 def run_scenario(name):
+    if name == "worm":
+        return run_worm_phase()
     with tempfile.TemporaryDirectory(prefix="citadel-test-") as sandbox:
         return run_scenario_in_sandbox(name, Path(sandbox))
 
@@ -395,13 +458,13 @@ def mirage_check(skip):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=("all", "early", "late", "combined"),
+    parser.add_argument("--scenario", choices=("all", "early", "late", "combined", "worm"),
                         default="all")
     parser.add_argument("--skip-mirage", action="store_true")
     args = parser.parse_args()
 
     results = {}
-    names = ("early", "late", "combined") if args.scenario == "all" else (args.scenario,)
+    names = ("early", "late", "combined", "worm") if args.scenario == "all" else (args.scenario,)
     for n in names:
         results[n] = run_scenario(n)
     results["mirage"] = mirage_check(args.skip_mirage)

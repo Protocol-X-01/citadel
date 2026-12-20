@@ -26,7 +26,7 @@ detection:
             - '\powershell.exe'
             - '\pwsh.exe'
         CommandLine|contains:
-            - 'net use'
+            - 'net use '
             - '/node:'
             - 'process call create'
             - 'psexec'

@@ -18,6 +18,7 @@ An isolated, zero-malware verification harness — synthetic estate files, rever
 | `early` | Beacons redirected to a sinkhole/tarpit (BASTION egress + MIRAGE-style edge). Attacker gets a stalled wall, never tasking. | **CONTAINED** — estate intact, nothing locked |
 | `late` | Sinkhole bypassed: imitation lock applied, ransom marker dropped, and all seven BASTION technique detections evaluated. | **RECOVERED** — all 7 expected technique IDs fire and 40/40 estate files restore with matching SHA-256 hashes (no key, no payment). |
 | `combined` | Cable-cutter tarpit runs first (`stall`/`drip`/`drop`/`reset`); if beacons complete, execution escalates to imitation lock, BASTION detection, and locksmith recovery. | **CONTAINED** on tarpit hold or **RECOVERED** with full hash-verified restoration on bypass. |
+| `worm` | Real `boto3` S3 Object Lock (`GOVERNANCE`) snapshot upload, delete-rejection check, MIRAGE audit correlation, and SHA-256 restore (`worm_vault.py`). | **WORM-VERIFIED** — Object Lock blocks delete (`403`) and `40/40` files restore cleanly. |
 | MIRAGE unit checks | Runs the separate MIRAGE Sentinel Go tests when `~/MIRAGE` is present. | **PASS**, **FAIL**, or **SKIP** |
 
 ```sh
@@ -25,6 +26,7 @@ python3 locksmith.py            # early + late + combined + MIRAGE unit checks
 python3 locksmith.py --scenario early
 python3 locksmith.py --scenario late
 python3 locksmith.py --scenario combined
+python3 locksmith.py --scenario worm
 ```
 
 The "locksmith" is deliberately *not* decryption: real ransomware keys are unrecoverable, so recovery follows BASTION §5 — restoring from an isolated immutable snapshot and verifying every file's SHA-256 digest.
@@ -36,7 +38,8 @@ Sinkhole + tarpit at protocol-agnostic layers (DNS RPZ redirect, egress proxy, S
 ## Layout
 
 - `bastion/` — the full BASTION v1.2.1 tree (blueprint, detections, enterprise layer, playbooks, mock-attack harness)
-- `locksmith.py` — the combined BASTION × MIRAGE scenario test described above
+- `locksmith.py` — the combined BASTION × MIRAGE containment, detection, and recovery suite
+- `worm_vault.py` — S3 Object Lock / MinIO WORM snapshot and verified restore provider (`CITADEL_S3_BUCKET`, `CITADEL_S3_ENDPOINT`, `CITADEL_WORM_MODE`)
 
 ## Assets
 
