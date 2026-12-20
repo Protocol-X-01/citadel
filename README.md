@@ -63,7 +63,21 @@ python3 worm_vault.py restore --prefix snapshot-2026-12-20 --dest /path/to/resto
 | `gcs` | Object Retention (`Locked`), retain-until date | `CITADEL_GCS_BUCKET`, `CITADEL_GCS_PROJECT_ID` | ✓ Google Cloud Storage with Object Retention Lock |
 | `local` | `chmod 0444` only — **NOT real WORM**, root can bypass | `CITADEL_LOCAL_ROOT` | ✗ workflow testing only |
 
-All providers share the same HMAC-signed manifest workflow: restores re-verify the lock, authenticate the manifest signature, and SHA-256 verify every file before writing. Forged manifests, wrong keys, and lock-disabled buckets fail closed. On live S3, pair Object Lock with versioning and a bucket policy that restricts `s3:PutObject` to the backup role — a writer who can add new versions is exactly what the manifest signature defends against.
+All providers share the same HMAC-signed manifest workflow: restores re-verify the lock, authenticate the manifest signature, and SHA-256 verify every file before writing. Forged manifests, wrong keys, and lock-disabled buckets fail closed.
+
+### Version-pinned restore (shadow-attack defense)
+
+Verified against live AWS S3 Object Lock: a retained version cannot be deleted or modified, but any principal with plain write access (`s3:PutObject`) can **shadow** it — stack a new, unretained version (or a delete marker) on top so the latest read returns attacker data. Per-object locks alone do not stop this; restore availability would break even though the authentic data survives underneath.
+
+Citadel defends in depth:
+
+1. **Pinned versions.** `upload_snapshot` records each object's backend version id (S3 VersionId, GCS generation, Azure blob version) inside the HMAC-signed manifest (v2). Restores read the pinned versions, so shadow versions and delete markers are invisible.
+2. **Manifest version walk.** If the latest manifest fails signature verification (attacker shadowed it), the restore walks the backend's version history for the newest manifest that authenticates under `CITADEL_WORM_MANIFEST_KEY`. Forged manifests cannot pass at any version.
+3. **Retention re-verification.** Every pinned version's retention lock is re-checked at restore; a version whose lock was stripped via governance bypass fails closed instead of restoring silently.
+
+The self-test replays the full shadow attack (tampered latest version, delete marker, garbage manifest) and proves the pinned restore recovers authentic data. Harden further with a bucket policy denying `s3:PutObject`/`s3:DeleteObject` to everyone but the backup role, and consider a bucket-default retention configuration so even shadow versions are born locked.
+
+Note: if your AWS credentials come from the new `aws login` CLI flow, boto3 needs the CRT extra (`pip install "botocore[crt]"`); it is included via `boto3[crt]` in `requirements.txt`.
 
 ## The locksmith test (`locksmith.py`)
 
@@ -95,7 +109,7 @@ Sinkhole + tarpit at protocol-agnostic layers (DNS RPZ redirect, egress proxy, S
 
 - `bastion/` — the full BASTION v1.2.1 tree (blueprint, detections, enterprise layer, playbooks, mock-attack harness)
 - `locksmith.py` — the combined BASTION × MIRAGE containment, detection, and recovery suite
-- `worm_vault.py` — multi-provider WORM snapshot and verified restore (S3 Object Lock, Azure Blob immutability, GCS Object Retention, local filesystem). See the compatibility matrix above. Restores re-verify the lock and authenticate the manifest signature before writing any file; forged manifests, wrong keys, and lock-disabled buckets fail closed.
+- `worm_vault.py` — multi-provider WORM snapshot and verified restore (S3 Object Lock, Azure Blob immutability, GCS Object Retention, local filesystem) with version-pinned restores that defeat shadow-version attacks. See the compatibility matrix above. Restores re-verify the lock and authenticate the manifest signature before writing any file; forged manifests, wrong keys, and lock-disabled buckets fail closed.
 
 ## Assets
 
