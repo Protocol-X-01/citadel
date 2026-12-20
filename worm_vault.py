@@ -436,15 +436,23 @@ class GCSWormProvider(WormProvider):
                 raise RuntimeError(f"Bucket {self.bucket!r} not found")
         except Exception as exc:
             raise RuntimeError(f"Cannot verify bucket {self.bucket!r}: {exc}")
+        mode = getattr(self.bucket_obj, "object_retention_mode", None)
+        if mode != "Enabled":
+            raise RuntimeError(
+                f"Bucket {self.bucket!r} does not support per-object retention "
+                f"(objectRetention mode={mode!r}). Object retention can only be "
+                "enabled at bucket creation time: create the bucket with object "
+                "retention enabled (gcloud storage buckets create "
+                "--object-retention=enabled, or JSON objectRetention.mode="
+                "\"Enabled\") and enable object versioning for pinned restores.")
 
     def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> str | None:
         retain_until = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
         blob = self.bucket_obj.blob(key)
         blob.upload_from_string(body)
-        blob.retention = self._storage.Retention(
-            mode="Locked" if self.mode == "LOCKED" else "Unlocked",
-            retain_until_time=retain_until,
-        )
+        retention = blob.retention
+        retention.mode = "Locked" if self.mode == "LOCKED" else "Unlocked"
+        retention.retain_until_time = retain_until
         blob.patch()
         return str(blob.generation) if getattr(blob, "generation", None) else None
 

@@ -45,6 +45,11 @@ export CITADEL_WORM_MODE="GOVERNANCE"                              # or COMPLIAN
 # export CITADEL_WORM_PROVIDER="gcs"
 # export CITADEL_GCS_BUCKET="your-bucket"
 # export CITADEL_GCS_PROJECT_ID="your-project"
+# Bucket requirement: object retention can only be enabled at bucket creation
+# time (gcloud storage buckets create --object-retention=enabled, or JSON
+# objectRetention.mode="Enabled"); enable object versioning too so pinned
+# generation restores survive overwrites. Buckets also need an active
+# billing account on the project.
 # export CITADEL_WORM_MODE="LOCKED"
 
 # --- Local filesystem (NOT real WORM; workflow testing only) ---
@@ -66,7 +71,7 @@ python3 worm_vault.py restore --prefix snapshot-2026-12-20 --dest /path/to/resto
 |---|---|---|---|
 | `s3` | S3 Object Lock (`GOVERNANCE`/`COMPLIANCE`), delete+overwrite blocked while retained | `CITADEL_S3_BUCKET`, `CITADEL_S3_ENDPOINT`, `CITADEL_WORM_MODE` | ✓ AWS S3, MinIO, Ceph RGW, Wasabi, Backblaze B2, NetApp StorageGRID |
 | `azure` | Blob Immutability Policy (`Locked`/`Unlocked`) per version, time-based retention | `CITADEL_AZURE_CONTAINER`, `CITADEL_AZURE_CONNECTION_STRING` | ✓ Azure Blob Storage with version-level immutability support enabled on the container (create-time flag or object-level WORM migration) and blob versioning on the account |
-| `gcs` | Object Retention (`Locked`), retain-until date | `CITADEL_GCS_BUCKET`, `CITADEL_GCS_PROJECT_ID` | ✓ Google Cloud Storage with Object Retention Lock |
+| `gcs` | Object Retention (`Locked`), retain-until date | `CITADEL_GCS_BUCKET`, `CITADEL_GCS_PROJECT_ID` | ✓ Google Cloud Storage bucket created with object retention enabled (create-time only) and object versioning; project billing active |
 | `local` | `chmod 0444` only — **NOT real WORM**, root can bypass | `CITADEL_LOCAL_ROOT` | ✗ workflow testing only |
 
 All providers share the same HMAC-signed manifest workflow: restores re-verify the lock, authenticate the manifest signature, and SHA-256 verify every file before writing. Forged manifests, wrong keys, and lock-disabled buckets fail closed.
