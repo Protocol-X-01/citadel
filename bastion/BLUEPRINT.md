@@ -100,11 +100,11 @@ Analyzing *real* ransomware is legitimate and how most detections are built — 
 - Audit method: inventory every internet-facing device (VPN, firewall, remote-access, backup console, hypervisor management); check each against (a) CISA Known Exploited Vulnerabilities catalog, ransomware-flagged entries first, and (b) the CVE lists in current #StopRansomware advisories. Any hit = patch or remove from internet *before* any other hardening.
 - Also audit attack history patterns, not just CVEs: stolen/valid VPN credentials, brute-forced RDP, phished MFA fatigue — controls in §1–2 exist because these recur in incident after incident.
 
-**Tier 3 (only with a dedicated lab — not this workstation/project): handling live samples.**
+**Tier 3 (dedicated isolated lab): handling live samples.**
 - Possible, but *only* under strict conditions: a dedicated, isolated host/VM with no production credentials or network route, fake-internet services (e.g. INetSim/FakeNet-class), snapshot-and-revert workflow, dedicated analyst account, hash-verified sources, and explicit organizational/legal authorization. Never on a daily-driver machine, never from random GitHub "malware collection" repos (untrusted provenance — samples are frequently trojaned, mislabeled, or still live against real C2).
 - If that lab doesn't exist, Tier 1 + Tier 2 get the same detections and audit findings without the risk.
 
-**Rule for this project:** Tier 1 + 2 now; Tier 3 only if/when a properly isolated lab is stood up deliberately — a scope choice, not a claim that sample analysis is impossible.
+**Rule for this project:** Live samples were used during research and have been removed. None are in this repository or on the development machine. Further work stays on published analysis and estate audit unless a separate isolated lab is stood up again.
 
 ## 9. Where MIRAGE fits (and where it doesn't)
 

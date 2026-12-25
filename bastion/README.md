@@ -6,7 +6,7 @@
 
 **Rampart** is a layered ransomware-defense project: a full architecture blueprint plus a deployable detection pack, audit tooling, and response playbooks — designed to stop both encryption ("paralysis") and theft ("exfiltration"), and to recover in hours.
 
-Built entirely from public threat intel (CISA advisories, MITRE ATT&CK, published malware analysis, exploited-CVE history). **No live malware is collected, stored, or run** — detections target behavior, not samples.
+Built from public threat intel (CISA advisories, MITRE ATT&CK, published malware analysis, exploited-CVE history) and from live samples used during research. Those samples have been removed. None are in this repository or on the development machine. Published tests are behavioral fixtures, and the detections target behavior.
 
 > Honest premise: no shield is absolute. Rampart assumes any single layer can fail and engineers the next layer to catch it.
 
