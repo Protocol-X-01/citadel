@@ -2,6 +2,10 @@
 
 ![Keystone](assets/keystone-hero.jpg)
 
+![The keystone holds the record. The live path does not pass through it.](assets/keystone-record.jpg)
+
+The keystone is the record. Once it is set, an attack cannot rewrite it. The retained copy is locked. Live reads and writes stay on the path beside it.
+
 **Keystone** is the public name of this work. It was published as CITADEL. The repository, the `CITADEL_*` environment variables, and the module layout are unchanged.
 
 **Keystone** unifies two Protocol-X defenses into one testable system:
