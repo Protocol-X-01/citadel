@@ -46,6 +46,7 @@ class WormConfig:
     retain_days: int = 30
     access_key: str | None = None
     secret_key: str | None = None
+    session_token: str | None = None
     manifest_key: str | None = None
     # Azure-specific
     connection_string: str | None = None
@@ -82,6 +83,7 @@ class WormConfig:
             retain_days=int(os.environ.get("CITADEL_WORM_RETAIN_DAYS", "30")),
             access_key=os.environ.get("AWS_ACCESS_KEY_ID"),
             secret_key=os.environ.get("AWS_SECRET_ACCESS_KEY"),
+            session_token=os.environ.get("AWS_SESSION_TOKEN") or None,
             manifest_key=os.environ.get("CITADEL_WORM_MANIFEST_KEY"),
             connection_string=os.environ.get("CITADEL_AZURE_CONNECTION_STRING"),
             project_id=os.environ.get("CITADEL_GCS_PROJECT_ID"),
@@ -100,6 +102,8 @@ def make_s3_client(cfg: WormConfig):
     if cfg.access_key and cfg.secret_key:
         kwargs["aws_access_key_id"] = cfg.access_key
         kwargs["aws_secret_access_key"] = cfg.secret_key
+        if cfg.session_token:
+            kwargs["aws_session_token"] = cfg.session_token
     return boto3.client("s3", **kwargs)
 
 
@@ -362,6 +366,17 @@ class AzureBlobWormProvider(WormProvider):
                 f"Container {container!r} has neither an immutability policy nor version-level immutability"
             )
 
+    def _version_level_worm(self) -> bool:
+        cached = getattr(self, "_vlw", None)
+        if cached is not None:
+            return cached
+        props = self.container_client.get_container_properties()
+        if isinstance(props, dict):
+            self._vlw = bool(props.get("immutable_storage_with_versioning_enabled"))
+        else:
+            self._vlw = bool(getattr(props, "immutable_storage_with_versioning_enabled", False))
+        return self._vlw
+
     def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> str | None:
         from azure.storage.blob import ImmutabilityPolicy
         retain_until = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
@@ -370,10 +385,13 @@ class AzureBlobWormProvider(WormProvider):
             policy_mode=self._BlobImmutabilityPolicyMode.LOCKED if self.mode == "LOCKED" else self._BlobImmutabilityPolicyMode.UNLOCKED,
         )
         blob_client = self.container_client.get_blob_client(key)
+        # Version-level immutability keeps every prior version. A new backup of the same
+        # name has to write the next version. overwrite=False is BlobAlreadyExists there.
+        # Without versioning, refuse to replace an existing blob.
         try:
             resp = blob_client.upload_blob(
                 body,
-                overwrite=False,
+                overwrite=self._version_level_worm(),
                 immutability_policy=policy,
                 validate_content=True,
             )
@@ -1284,6 +1302,19 @@ def _run_self_test() -> int:
         pass
     else:
         raise AssertionError("a container with no WORM flag was accepted")
+
+    token_cfg = WormConfig(
+        provider="s3",
+        bucket="lab",
+        endpoint_url="http://127.0.0.1:9",
+        access_key="lab-access-key",
+        secret_key="lab-secret-key",
+        session_token="lab-session-token",
+    )
+    token_client = make_s3_client(token_cfg)
+    loaded = token_client._request_signer._credentials
+    assert loaded.token == "lab-session-token"
+    assert loaded.access_key == "lab-access-key"
 
     print("[PASS] worm_vault self-test verified S3 Object Lock and local filesystem providers, pinned-version restore under shadow attack, delete/overwrite rejection, manifest signing, and nested SHA-256 restore")
     return 0

@@ -26,12 +26,17 @@ Please do not file public issues for unpatched security problems.
   for that pin. The pin still accepted any authentic manifest that was the
   newest verifying object. The current source adds a monotonic epoch, binds
   the signature to prefix and store, and refuses a rollback onto an older
-  authentic manifest. That epoch behavior has been exercised by the local
-  self-test, not by a new live-cloud run. Restore also writes to a staging
-  directory and swaps it into place only after every object verifies, so a
-  failed restore does not wipe the destination first. New S3 backups default
-  to `COMPLIANCE`. `GOVERNANCE` and Azure/GCS `UNLOCKED` require an explicit
-  lab opt-in. GCS retention is attached to the object insert, and Azure
-  lock verification accepts a container immutability policy or version-level
-  immutability. Those client shapes were checked locally. No new object was
-  written to a live AWS, Azure, or GCS bucket from this tree.
+  authentic manifest. On 25 December 2026 that epoch choice was restored from
+  a one-day AWS `COMPLIANCE` lab, an Azure container with version-level
+  immutability in `LOCKED` mode, and a Backblaze B2 `COMPLIANCE` bucket.
+  A write-capable caller republished an older authentic manifest and wrote a
+  garbage manifest. Restore returned the highest epoch. Root could not delete
+  the AWS object. The Azure account key could not delete the locked versions.
+  B2 denied both a normal delete and a governance bypass. Restore also writes
+  to a staging directory and swaps it into place only after every object
+  verifies, so a failed restore does not wipe the destination first. New S3
+  backups default to `COMPLIANCE`. `GOVERNANCE` and Azure/GCS `UNLOCKED`
+  require an explicit lab opt-in. On Azure version-level immutability, a later
+  backup writes a new locked version. `overwrite=False` cannot take that
+  second snapshot. GCS was not called. Wasabi, IDrive e2, and OVHcloud were
+  not called in this run.
