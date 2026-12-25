@@ -1,10 +1,10 @@
 title: Command and Control — Known Tunneling / Proxy Tools
-id: 8f2a6c1e-4b7d-4e2a-9c11-101010101010
-status: test
+id: e2b90ea7-3177-4024-aa45-c5b480f4e7b1
+status: experimental
 description: Detects execution of known C2 tunneling and proxy tools observed in ransomware intrusions (MITRE T1071). Matches both binary paths and PE OriginalFileName to catch renamed binaries.
 references:
     - https://attack.mitre.org/techniques/T1071/
-author: BASTION
+author: Rampart
 date: 2026-12-19
 tags:
     - attack.command_and_control

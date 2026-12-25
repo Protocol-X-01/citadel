@@ -1,10 +1,10 @@
 title: Defense Evasion — Known Anti-EDR / Disabler Tools
-id: 8f2a6c1e-4b7d-4e2a-9c11-888888888888
-status: test
+id: 6b13ed7e-d584-4ade-b7ad-bcd2c55bf117
+status: experimental
 description: Detects execution of known defense evasion / security-tool disabler binaries observed in ransomware intrusions (MITRE T1562). Matches both binary paths and PE OriginalFileName to catch renamed tools.
 references:
     - https://attack.mitre.org/techniques/T1562/
-author: BASTION
+author: Rampart
 date: 2026-12-19
 tags:
     - attack.defense_evasion

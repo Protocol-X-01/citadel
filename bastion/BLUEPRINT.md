@@ -1,4 +1,6 @@
-# BASTION — Ransomware Shield Defense Blueprint
+# Rampart — Ransomware Shield Defense Blueprint
+
+Rampart is the public name of this blueprint. It was published as BASTION.
 
 **Goal:** Prevent ransomware encryption ("paralysis") and data theft ("exfiltration"), detect C2/exfiltration early, and recover in hours — not weeks.
 

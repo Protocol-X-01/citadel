@@ -1,11 +1,11 @@
 title: Service Stop — Backup and Recovery Services
-id: 8f2a6c1e-4b7d-4e2a-9c11-777777777777
-status: test
+id: 71099682-427f-4ca0-9257-fedba65207eb
+status: experimental
 description: Detects stopping of backup, VSS, or recovery services before ransomware encryption — inhibits system recovery (MITRE T1489, T1490). Require service telemetry.
 references:
     - https://attack.mitre.org/techniques/T1489/
     - https://attack.mitre.org/techniques/T1490/
-author: BASTION
+author: Rampart
 date: 2026-12-19
 tags:
     - attack.impact

@@ -18,13 +18,13 @@ from siem_export import FIELD_PROFILES, export_rules  # noqa: E402
 def verify_sigma_compilation() -> None:
     sigma_dir = ROOT / "detections" / "sigma"
     rules = SigmaCollection.load_ruleset([str(sigma_dir)])
-    assert len(rules.rules) == 11, f"expected 11 Sigma rules, got {len(rules.rules)}"
+    assert len(rules.rules) == 13, f"expected 13 Sigma rules, got {len(rules.rules)}"
     for profile in sorted(FIELD_PROFILES):
         exported = export_rules(sigma_dir, profile)
-        assert len(exported) == 11
+        assert len(exported) == 13
         for item in exported:
             assert item["queries"], f"empty compiled query for {item['title']} ({profile})"
-    print(f"[PASS] pySigma compiled 11/11 rules across {len(FIELD_PROFILES)} SIEM profiles ({', '.join(sorted(FIELD_PROFILES))})")
+    print(f"[PASS] pySigma compiled 13/13 rules across {len(FIELD_PROFILES)} SIEM profiles ({', '.join(sorted(FIELD_PROFILES))})")
 
 
 def match_sigma_selection(selection: dict, event: dict) -> bool:
@@ -55,6 +55,17 @@ def match_sigma_selection(selection: dict, event: dict) -> bool:
             if sval not in targets_l:
                 return False
     return True
+
+
+def any_selection(detection: dict, event: dict) -> bool:
+    matched = False
+    for name, selection in detection.items():
+        if not name.startswith("selection") or not isinstance(selection, dict):
+            continue
+        if match_sigma_selection(selection, event):
+            matched = True
+            break
+    return matched
 
 
 def verify_sigma_fixtures() -> None:
@@ -109,7 +120,45 @@ def verify_sigma_fixtures() -> None:
     ps_benign = {"Image": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "CommandLine": "powershell -c Get-ChildItem C:\\Reports"}
     assert not (match_sigma_selection(lolbas["ps_download_method"], ps_benign) and match_sigma_selection(lolbas["ps_download_url"], ps_benign))
 
-    print("[PASS] Sigma positive/negative fixture assertions verified (including ngrok, single-vendor impair, lateral movement, renamed PE, LOLBAS download/proxy exec)")
+    # 6. Shadow-copy deletion follows the command line, not the image name.
+    shadow = load_rule("shadow-copy-deletion.yml")
+    assert any_selection(shadow, {"Image": r"C:\Windows\System32\cmd.exe", "CommandLine": "cmd /c vssadmin delete shadows /all /quiet"})
+    assert any_selection(shadow, {"Image": r"C:\Windows\System32\wbem\wmic.exe", "CommandLine": "wmic shadowcopy delete"})
+    assert any_selection(shadow, {"Image": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "CommandLine": "Get-CimInstance Win32_ShadowCopy | Remove-CimInstance"})
+    assert any_selection(shadow, {"Image": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "CommandLine": "(Get-WmiObject Win32_ShadowCopy).Delete()"})
+    assert any_selection(shadow, {"Image": r"C:\Temp\helper.exe", "OriginalFileName": "vssadmin.exe", "CommandLine": r"C:\Temp\helper.exe delete shadows /all"})
+    assert any_selection(shadow, {"Image": r"C:\Windows\System32\wbadmin.exe", "CommandLine": "wbadmin delete catalog -quiet"})
+    assert any_selection(shadow, {"Image": r"C:\Windows\System32\bcdedit.exe", "CommandLine": "bcdedit /set {default} recoveryenabled no"})
+    assert any_selection(shadow, {"Image": r"C:\Windows\System32\diskshadow.exe", "CommandLine": "diskshadow /s C:\\Windows\\Temp\\del.txt"})
+    assert not any_selection(shadow, {"Image": r"C:\Windows\System32\vssadmin.exe", "CommandLine": "vssadmin list shadows"})
+    assert not any_selection(shadow, {"Image": r"C:\Windows\System32\net.exe", "CommandLine": "net start spooler"})
+    assert not any_selection(shadow, {"Image": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "CommandLine": "Remove-CimInstance -ClassName Win32_Process"})
+    assert not any_selection(shadow, {"Image": r"C:\Windows\System32\bcdedit.exe", "CommandLine": "bcdedit /set {current} recoveryenabled yes"})
+
+    # 7. Canary file is the single-event encryption signal. One extension is only the weak rule.
+    canary = load_rule("ransomware-canary-file.yml")
+    extension = load_rule("mass-file-modification-encryption.yml")
+    assert any_selection(canary, {"TargetFilename": r"C:\Users\ops\Documents\BASTION-CANARY-DO-NOT-ENCRYPT.txt"})
+    assert any_selection(canary, {"TargetFilename": r"C:\Users\ops\Documents\CITADEL-CANARY-DO-NOT-ENCRYPT.txt"})
+    assert not any_selection(canary, {"TargetFilename": r"C:\Users\ops\Documents\notes.enc"})
+    assert any_selection(extension, {"TargetFilename": r"C:\Users\ops\Documents\notes.enc"})
+    assert not any_selection(extension, {"TargetFilename": r"C:\Users\ops\Documents\notes.txt"})
+    assert not any_selection(extension, {"TargetFilename": r"C:\Users\ops\Documents\BASTION-CANARY-DO-NOT-ENCRYPT.txt"})
+
+    # 8. LSASS access has no image-name exemption. Dump command lines are a second rule.
+    lsass = load_rule("lsass-credential-dumping.yml")
+    assert any_selection(lsass, {"SourceImage": r"C:\Temp\MsMpEng.exe", "TargetImage": r"C:\Windows\System32\lsass.exe", "GrantedAccess": "0x1010"})
+    assert any_selection(lsass, {"SourceImage": r"C:\Temp\dump.exe", "TargetImage": r"C:\Windows\System32\lsass.exe", "GrantedAccess": "0x1038"})
+    assert any_selection(lsass, {"SourceImage": r"C:\Temp\dump.exe", "TargetImage": r"C:\Windows\System32\lsass.exe", "CallTrace": r"C:\Windows\System32\comsvcs.dll+0x1a2"})
+    assert not any_selection(lsass, {"SourceImage": r"C:\Temp\query.exe", "TargetImage": r"C:\Windows\System32\lsass.exe", "GrantedAccess": "0x1000"})
+    dump_cmd = load_rule("lsass-dump-command-line.yml")
+    assert any_selection(dump_cmd, {"Image": r"C:\Windows\System32\rundll32.exe", "CommandLine": r"rundll32.exe C:\Windows\System32\comsvcs.dll MiniDump 624 C:\Temp\lsass.dmp full"})
+    assert any_selection(dump_cmd, {"Image": r"C:\Temp\helper.exe", "CommandLine": r"C:\Temp\helper.exe C:\Windows\System32\comsvcs.dll #24 624 C:\Temp\lsass.dmp full"})
+    assert any_selection(dump_cmd, {"Image": r"C:\Temp\procdump64.exe", "CommandLine": "procdump64.exe -accepteula -ma lsass.exe C:\\Temp\\lsass.dmp"})
+    assert not any_selection(dump_cmd, {"Image": r"C:\Windows\System32\rundll32.exe", "CommandLine": r"rundll32.exe C:\Windows\System32\comsvcs.dll"})
+    assert not any_selection(dump_cmd, {"Image": r"C:\Temp\procdump64.exe", "CommandLine": "procdump64.exe -accepteula notepad.exe"})
+
+    print("[PASS] Sigma positive/negative fixture assertions verified (including ngrok, single-vendor impair, lateral movement, renamed PE, LOLBAS, shadow copy, canary, LSASS)")
 
 
 def verify_yara() -> None:

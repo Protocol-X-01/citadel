@@ -1,4 +1,6 @@
-# MIRAGE Integration — Edge Deception & Detection Layer
+# Lantern Integration — Edge Deception & Detection Layer
+
+Lantern is the public name of the gateway in `~/MIRAGE`. It was published as MIRAGE. Environment variables remain `MIRAGE_*`.
 
 MIRAGE lives at `~/MIRAGE` (Go + NGINX) and is used **as-is** by this pack — nothing here modifies it. Its role in the shield: the web-edge layer (§2/§4/§6 of the blueprint), providing deterministic scoring, shadow-mode measurement, and decoy diversion with synthetic-only data.
 
@@ -23,7 +25,7 @@ Defaults: threshold 60 (`MIRAGE_THRESHOLD`), rate score 25. Only threshold-cross
 ## Universal SIEM & environment adaptation
 
 1. Probe the host environment (`python3 integrations/env_probe.py`) to detect available collectors (`auditd`, `sysmon`, `suricata`, `zeek`, `wazuh`, `vector`) and select the matching SIEM profile (`ecs`, `sysmon`, `splunk`, `kql`, `wazuh`).
-2. Export BASTION Sigma rules for that profile (`python3 integrations/siem_export.py --profile ecs` or `--all-profiles`).
+2. Export Rampart Sigma rules for that profile (`python3 integrations/siem_export.py --profile ecs` or `--all-profiles`).
 3. Normalize MIRAGE Sentinel audit NDJSON streams into ECS, OCSF, or Splunk HEC events via `~/MIRAGE/scripts/audit-to-siem.py` for central correlation.
 
 ## Pilot path (shadow first — no exceptions)

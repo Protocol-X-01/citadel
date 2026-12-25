@@ -1,0 +1,25 @@
+title: Ransomware Canary File Touched
+id: 0fb117e9-f3c7-4ee3-a02d-289809ad0174
+status: experimental
+description: Detects creation, modification, rename, or deletion of a canary file planted by this pack (MITRE T1486). Place BASTION-CANARY-DO-NOT-ENCRYPT.txt and CITADEL-CANARY-DO-NOT-ENCRYPT.txt in user-writable directories that backup jobs also see. A hit on either name is the file-event signal. Extension renames are a separate low signal and are not sufficient on their own.
+references:
+    - https://attack.mitre.org/techniques/T1486/
+author: Rampart
+date: 2026-12-25
+tags:
+    - attack.impact
+    - attack.t1486
+logsource:
+    category: file_event
+    product: windows
+detection:
+    selection_canary:
+        TargetFilename|endswith:
+            - '\BASTION-CANARY-DO-NOT-ENCRYPT.txt'
+            - '/BASTION-CANARY-DO-NOT-ENCRYPT.txt'
+            - '\CITADEL-CANARY-DO-NOT-ENCRYPT.txt'
+            - '/CITADEL-CANARY-DO-NOT-ENCRYPT.txt'
+    condition: selection_canary
+level: high
+falsepositives:
+    - A backup or indexing job that reads the canary still generates a file event on some EDRs. Confirm the event is a write, rename, or delete before paging.

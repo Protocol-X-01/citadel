@@ -1,10 +1,10 @@
 title: Exfiltration — Known Data Exfiltration Tools
-id: 8f2a6c1e-4b7d-4e2a-9c11-999999999999
-status: test
+id: c4a6a296-e660-40e2-ba01-572e437b640e
+status: experimental
 description: Detects execution of known data exfiltration tools observed in ransomware intrusions (MITRE T1567). Matches both binary paths and PE OriginalFileName to catch renamed binaries.
 references:
     - https://attack.mitre.org/techniques/T1567/
-author: BASTION
+author: Rampart
 date: 2026-12-19
 tags:
     - attack.exfiltration

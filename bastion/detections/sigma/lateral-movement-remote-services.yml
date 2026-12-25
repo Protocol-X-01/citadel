@@ -1,10 +1,10 @@
 title: Lateral Movement via Remote Services (SMB/RDP)
-id: 8f2a6c1e-4b7d-4e2a-9c11-555555555555
-status: test
+id: c8498112-db5f-4ad8-b8be-207594785b00
+status: experimental
 description: Detects SMB/RDP/WinRM lateral movement commands and administrative share access from workstations or staging hosts (MITRE T1021).
 references:
     - https://attack.mitre.org/techniques/T1021/
-author: BASTION
+author: Rampart
 date: 2026-12-19
 tags:
     - attack.lateral_movement

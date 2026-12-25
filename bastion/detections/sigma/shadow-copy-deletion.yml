@@ -1,11 +1,11 @@
 title: Shadow Copy or Backup Deletion Before Ransomware Encryption
-id: 8f2a6c1e-4b7d-4e2a-9c11-111111111111
-status: test
-description: Detects abuse of volume shadow copy / backup deletion utilities commonly run before mass encryption (MITRE T1490). Tune to exclude approved backup software.
+id: 7dd03600-7c31-4a50-8fec-973b7e823d71
+status: experimental
+description: Detects command lines that delete volume shadow copies, backup catalogs, or boot recovery, including when cmd.exe or a renamed copy is the parent image (MITRE T1490). The process image is not required. OriginalFileName covers a renamed vssadmin, wmic, wbadmin, or diskshadow. Encoded PowerShell is not decoded here. Any diskshadow execution is included because the delete often sits inside a script file rather than the command line.
 references:
     - https://attack.mitre.org/techniques/T1490/
-author: BASTION
-date: 2026-12-19
+author: Rampart
+date: 2026-12-25
 tags:
     - attack.impact
     - attack.t1490
@@ -13,22 +13,59 @@ logsource:
     category: process_creation
     product: windows
 detection:
-    selection:
-        Image|endswith:
-            - '\vssadmin.exe'
-            - '\wbadmin.exe'
-            - '\wmic.exe'
-            - '\powershell.exe'
-            - '\pwsh.exe'
+    selection_vssadmin_delete:
+        CommandLine|contains|all:
+            - 'vssadmin'
+            - 'delete'
+            - 'shadows'
+    selection_vssadmin_renamed:
+        OriginalFileName: 'vssadmin.exe'
         CommandLine|contains|all:
             - 'delete'
             - 'shadows'
-    selection_backup_wipe:
-        Image|endswith:
-            - '\vssadmin.exe'
-        CommandLine|contains:
-            - '/all'
+    selection_wmic_shadowcopy:
+        CommandLine|contains|all:
+            - 'wmic'
+            - 'shadowcopy'
+            - 'delete'
+    selection_wmic_renamed:
+        OriginalFileName: 'wmic.exe'
+        CommandLine|contains|all:
+            - 'shadowcopy'
+            - 'delete'
+    selection_cim_delete:
+        CommandLine|contains|all:
+            - 'Win32_ShadowCopy'
+            - 'Delete'
+    selection_cim_remove:
+        CommandLine|contains|all:
+            - 'Win32_ShadowCopy'
+            - 'Remove-CimInstance'
+    selection_wbadmin_delete:
+        CommandLine|contains|all:
+            - 'wbadmin'
+            - 'delete'
+    selection_wbadmin_renamed:
+        OriginalFileName: 'wbadmin.exe'
+        CommandLine|contains: 'delete'
+    selection_bcdedit_recovery:
+        CommandLine|contains|all:
+            - 'bcdedit'
+            - 'recoveryenabled'
+        CommandLine|re: '(?i)(?:^|[^A-Za-z])no(?:[^A-Za-z]|$)'
+    selection_bcdedit_ignore:
+        CommandLine|contains|all:
+            - 'bcdedit'
+            - 'ignoreallfailures'
+    selection_diskshadow_delete:
+        CommandLine|contains|all:
+            - 'diskshadow'
+            - 'delete'
+    selection_diskshadow_image:
+        Image|endswith: '\diskshadow.exe'
+    selection_diskshadow_renamed:
+        OriginalFileName: 'diskshadow.exe'
     condition: 1 of selection*
 level: high
 falsepositives:
-    - Approved backup/snapshot administration — allowlist by parent process, user, and change window.
+    - Approved backup jobs that run wbadmin, vssadmin, or diskshadow. Allowlist the scheduled parent, the account, and the change window. Do not allowlist by image name alone.

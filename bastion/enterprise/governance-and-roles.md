@@ -1,6 +1,6 @@
 # Enterprise Governance & Roles
 
-BASTION is owned as a business-risk program, not an IT project. Every control has a named owner; unowned controls are aspirations.
+Rampart is owned as a business-risk program, not an IT project. It was published as BASTION. Every control has a named owner; unowned controls are aspirations.
 
 ## Roles
 

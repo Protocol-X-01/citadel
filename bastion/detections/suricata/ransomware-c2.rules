@@ -4,18 +4,20 @@
 # SIDs 1000001-1000009 reserved for this pack.
 
 # Long DNS query: possible tunneling (also covered by Sigma dns-tunneling rule)
-alert dns any any -> any any (msg:"BASTION possible DNS tunneling - long query"; dns.query; pcre:"/^.{60,253}$/"; threshold: type both, track by_src, count 20, seconds 60; classtype:trojan-activity; sid:1000001; rev:1;)
+alert dns any any -> any any (msg:"Rampart possible DNS tunneling - long query"; dns.query; pcre:"/^.{60,253}$/"; threshold: type both, track by_src, count 20, seconds 60; classtype:trojan-activity; sid:1000001; rev:1;)
 
-# DNS TXT-heavy burst from one host
-alert dns any any -> any any (msg:"BASTION possible DNS TXT tunneling"; dns.query; dns.request; content:"."; threshold: type both, track by_src, count 30, seconds 60; classtype:trojan-activity; sid:1000002; rev:1;)
+# One long DNS label (40-63 of letters or digits). A single dot used to match
+# almost every query. This is not a TXT-record check. Burst threshold stays
+# so one odd CDN label does not page.
+alert dns any any -> any any (msg:"Rampart possible DNS tunnel or DGA - long label"; dns.query; pcre:"/(^|\.)[A-Za-z0-9]{40,63}(\.|$)/"; threshold: type both, track by_src, count 5, seconds 60; classtype:trojan-activity; sid:1000002; rev:2;)
 
 # Direct-to-IP HTTP with no Host-based reputation history is better handled at
 # the proxy; this catches obvious scanner/automation user agents at the edge
 # (mirrors MIRAGE Sentinel "automation_or_missing_user_agent" signal).
-alert http any any -> any any (msg:"BASTION automation user-agent at edge"; http.user_agent; content:"sqlmap"; nocase; classtype:web-application-attack; sid:1000003; rev:1;)
-alert http any any -> any any (msg:"BASTION automation user-agent at edge"; http.user_agent; content:"nikto"; nocase; classtype:web-application-attack; sid:1000004; rev:1;)
-alert http any any -> any any (msg:"BASTION automation user-agent at edge"; http.user_agent; content:"masscan"; nocase; classtype:web-application-attack; sid:1000005; rev:1;)
+alert http any any -> any any (msg:"Rampart automation user-agent at edge"; http.user_agent; content:"sqlmap"; nocase; classtype:web-application-attack; sid:1000003; rev:1;)
+alert http any any -> any any (msg:"Rampart automation user-agent at edge"; http.user_agent; content:"nikto"; nocase; classtype:web-application-attack; sid:1000004; rev:1;)
+alert http any any -> any any (msg:"Rampart automation user-agent at edge"; http.user_agent; content:"masscan"; nocase; classtype:web-application-attack; sid:1000005; rev:1;)
 
 # Sensitive file probes over HTTP (mirrors MIRAGE "sensitive_path_probe")
-alert http any any -> any any (msg:"BASTION sensitive path probe"; http.uri; content:".env"; nocase; classtype:web-application-attack; sid:1000006; rev:1;)
-alert http any any -> any any (msg:"BASTION sensitive path probe"; http.uri; content:"/wp-config.php"; nocase; classtype:web-application-attack; sid:1000007; rev:1;)
+alert http any any -> any any (msg:"Rampart sensitive path probe"; http.uri; content:".env"; nocase; classtype:web-application-attack; sid:1000006; rev:1;)
+alert http any any -> any any (msg:"Rampart sensitive path probe"; http.uri; content:"/wp-config.php"; nocase; classtype:web-application-attack; sid:1000007; rev:1;)

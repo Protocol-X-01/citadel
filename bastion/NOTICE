@@ -1,7 +1,7 @@
-BASTION
+Rampart
 Copyright 2026 Protocol-X
 
-BASTION is a defensive blueprint and detection pack. It references MIRAGE
-(~/MIRAGE), a separate Protocol-X project; MIRAGE is not included in this release bundle.
+Previously published as BASTION. Rampart is a defensive blueprint and detection pack. It references Lantern, previously published as MIRAGE
+(~/MIRAGE), a separate Protocol-X project; that source is not included in this release bundle.
 
 See LICENSE for the terms covering Protocol-X material.

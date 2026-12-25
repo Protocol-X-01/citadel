@@ -20,6 +20,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import shutil
 import threading
 import uuid
 from urllib.parse import parse_qs, urlparse
@@ -41,7 +42,7 @@ class WormConfig:
     bucket: str = ""
     endpoint_url: str | None = None
     region: str = "us-east-1"
-    mode: str = "GOVERNANCE"
+    mode: str = "COMPLIANCE"
     retain_days: int = 30
     access_key: str | None = None
     secret_key: str | None = None
@@ -58,9 +59,20 @@ class WormConfig:
         provider = os.environ.get("CITADEL_WORM_PROVIDER", "s3").lower()
         if provider not in ("s3", "azure", "gcs", "local"):
             raise ValueError(f"Unsupported CITADEL_WORM_PROVIDER: {provider!r}")
-        mode = os.environ.get("CITADEL_WORM_MODE", "GOVERNANCE").upper()
+        mode = os.environ.get("CITADEL_WORM_MODE", "COMPLIANCE").upper()
         if mode not in ("GOVERNANCE", "COMPLIANCE", "LOCKED", "UNLOCKED"):
             raise ValueError(f"Unsupported CITADEL_WORM_MODE: {mode!r}")
+        if mode == "GOVERNANCE" and os.environ.get("CITADEL_WORM_ALLOW_GOVERNANCE") != "1":
+            raise ValueError(
+                "CITADEL_WORM_MODE=GOVERNANCE is bypassable by any principal with "
+                "s3:BypassGovernanceRetention. Use COMPLIANCE for a ransomware vault, "
+                "or set CITADEL_WORM_ALLOW_GOVERNANCE=1 for a lab only."
+            )
+        if mode == "UNLOCKED" and os.environ.get("CITADEL_WORM_ALLOW_UNLOCKED") != "1":
+            raise ValueError(
+                "CITADEL_WORM_MODE=UNLOCKED does not survive the storage principal. "
+                "Use LOCKED, or set CITADEL_WORM_ALLOW_UNLOCKED=1 for a lab only."
+            )
         return cls(
             provider=provider,
             bucket=os.environ.get("CITADEL_S3_BUCKET", os.environ.get("CITADEL_AZURE_CONTAINER", os.environ.get("CITADEL_GCS_BUCKET", ""))).strip(),
@@ -174,6 +186,14 @@ class WormProvider(abc.ABC):
     def provider_name(self) -> str:
         """Human-readable provider name for logging."""
 
+    def store_id(self) -> str:
+        """Stable store name bound into the signed manifest."""
+        for attr in ("bucket", "container", "root"):
+            value = getattr(self, attr, None)
+            if value:
+                return str(value)
+        return self.provider_name
+
 
 # ============================================================================
 # S3 Provider (AWS S3, MinIO, compatible)
@@ -182,7 +202,7 @@ class WormProvider(abc.ABC):
 class S3WormProvider(WormProvider):
     """S3 Object Lock provider (AWS S3, MinIO, Ceph, etc.)."""
 
-    def __init__(self, client, bucket: str, mode: str = "GOVERNANCE", retain_days: int = 30):
+    def __init__(self, client, bucket: str, mode: str = "COMPLIANCE", retain_days: int = 30):
         if mode not in ("GOVERNANCE", "COMPLIANCE"):
             raise ValueError(f"Invalid S3 Object Lock mode: {mode!r}")
         self.client = client
@@ -247,6 +267,11 @@ class S3WormProvider(WormProvider):
         mode = resp.get("Retention", {}).get("Mode")
         if mode not in ("GOVERNANCE", "COMPLIANCE"):
             raise RuntimeError(f"Pinned version of {key!r} has no WORM retention mode (got {mode!r})")
+        if self.mode == "COMPLIANCE" and mode != "COMPLIANCE":
+            raise RuntimeError(
+                f"Pinned version of {key!r} is {mode}, not COMPLIANCE. "
+                "A governance lock can be stripped by the backup principal."
+            )
 
     def attempt_locked_delete(self, key: str, version_id: str | None = None) -> bool:
         try:
@@ -315,11 +340,27 @@ class AzureBlobWormProvider(WormProvider):
     def verify_lock_enabled(self) -> None:
         try:
             props = self.container_client.get_container_properties()
-            has_immutability = props.get("has_immutability_policy", False)
-            if not has_immutability:
-                raise RuntimeError(f"Container {self.container!r} does not have an immutability policy")
+            self._require_azure_worm(props, self.container)
         except Exception as exc:
             raise RuntimeError(f"Cannot verify immutability policy on container {self.container!r}: {exc}")
+
+    @staticmethod
+    def _require_azure_worm(props, container: str) -> None:
+        """Accept a container policy or version-level immutability.
+
+        get_container_properties returns ContainerProperties, not a dict.
+        Version-level WORM leaves has_immutability_policy false.
+        """
+        if isinstance(props, dict):
+            policy = bool(props.get("has_immutability_policy"))
+            versioned = bool(props.get("immutable_storage_with_versioning_enabled"))
+        else:
+            policy = bool(getattr(props, "has_immutability_policy", False))
+            versioned = bool(getattr(props, "immutable_storage_with_versioning_enabled", False))
+        if not policy and not versioned:
+            raise RuntimeError(
+                f"Container {container!r} has neither an immutability policy nor version-level immutability"
+            )
 
     def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> str | None:
         from azure.storage.blob import ImmutabilityPolicy
@@ -334,6 +375,7 @@ class AzureBlobWormProvider(WormProvider):
                 body,
                 overwrite=False,
                 immutability_policy=policy,
+                validate_content=True,
             )
         except Exception as exc:
             code = getattr(exc, "error_code", None) or ""
@@ -373,6 +415,8 @@ class AzureBlobWormProvider(WormProvider):
             mode = getattr(policy, "mode", None) or getattr(policy, "policy_mode", None)
         if policy is None or mode is None:
             raise RuntimeError(f"Pinned version of {key!r} has lost its immutability policy")
+        if self.mode == "LOCKED" and str(mode).lower() != "locked":
+            raise RuntimeError(f"Pinned version of {key!r} is not Locked (got {mode!r})")
 
     def attempt_locked_delete(self, key: str, version_id: str | None = None) -> bool:
         try:
@@ -449,11 +493,33 @@ class GCSWormProvider(WormProvider):
     def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> str | None:
         retain_until = datetime.now(timezone.utc) + timedelta(days=self.retain_days)
         blob = self.bucket_obj.blob(key)
-        blob.upload_from_string(body)
-        retention = blob.retention
-        retention.mode = "Locked" if self.mode == "LOCKED" else "Unlocked"
-        retention.retain_until_time = retain_until
-        blob.patch()
+        want = "Locked" if self.mode == "LOCKED" else "Unlocked"
+        # google.cloud.storage does not export Retention. The class lives on blob,
+        # and its mode setter only patches an object that already exists.
+        # Put the field in the insert metadata so a crash cannot leave an unlocked generation.
+        from google.cloud.storage.blob import Retention
+        hold = Retention(blob, mode=want, retain_until_time=retain_until)
+        hold.pop("retentionExpirationTime", None)
+        blob._patch_property("retention", hold)
+        expected_md5 = base64.b64encode(hashlib.md5(body).digest()).decode("ascii")
+        blob.md5_hash = expected_md5
+        blob.upload_from_string(body, checksum="md5")
+        blob.reload()
+        retention = getattr(blob, "retention", None)
+        got = getattr(retention, "mode", None)
+        if got != want:
+            if retention is None:
+                raise RuntimeError(f"GCS stored {key!r} without a retention configuration")
+            retention.mode = want
+            retention.retain_until_time = retain_until
+            blob.patch()
+            blob.reload()
+            got = getattr(getattr(blob, "retention", None), "mode", None)
+        if got != want:
+            raise RuntimeError(f"GCS object {key!r} retention mode is {got!r}, want {want}")
+        stored = getattr(blob, "md5_hash", None)
+        if stored and stored != expected_md5:
+            raise RuntimeError(f"GCS checksum mismatch for {key!r}")
         return str(blob.generation) if getattr(blob, "generation", None) else None
 
     def get_object(self, key: str, version_id: str | None = None) -> bytes:
@@ -472,8 +538,11 @@ class GCSWormProvider(WormProvider):
         blob = self.bucket_obj.blob(key, generation=int(version_id))
         blob.reload()
         retention = getattr(blob, "retention", None)
-        if retention is None or getattr(retention, "mode", None) not in ("Locked", "Unlocked"):
+        got = getattr(retention, "mode", None)
+        if retention is None or got not in ("Locked", "Unlocked"):
             raise RuntimeError(f"Pinned generation of {key!r} has lost its retention lock")
+        if self.mode == "LOCKED" and got != "Locked":
+            raise RuntimeError(f"Pinned generation of {key!r} is not Locked (got {got!r})")
 
     def attempt_locked_delete(self, key: str, version_id: str | None = None) -> bool:
         try:
@@ -596,25 +665,37 @@ class WormVault:
 
     def upload_snapshot(self, estate_dir: Path, prefix: str) -> dict[str, str]:
         self.provider.verify_lock_enabled()
-        self._require_manifest_key()
+        key = self._require_manifest_key()
         files: dict[str, dict] = {}
         result: dict[str, str] = {}
-        clean_prefix = prefix.strip("/")
+        clean_prefix = self._clean_prefix(prefix)
+        epoch = self._next_epoch(clean_prefix, key)
         for p in sorted(estate_dir.rglob("*")):
             if not p.is_file() or p.is_symlink():
                 continue
             rel = p.relative_to(estate_dir).as_posix()
+            self._reject_relative(rel)
             raw = p.read_bytes()
             sha_hex = hashlib.sha256(raw).hexdigest()
             vid = self._upload(f"{clean_prefix}/{rel}", raw)
             files[rel] = {"sha256": sha_hex, "version_id": vid}
             result[rel] = sha_hex
         manifest_bytes = json.dumps(
-            {"citadel_manifest_version": 2, "files": files}, sort_keys=True
+            {
+                "citadel_manifest_version": 3,
+                "epoch": epoch,
+                "files": files,
+                "prefix": clean_prefix,
+                "store": self.provider.store_id(),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
         ).encode("utf-8")
         self._upload(f"{clean_prefix}/_manifest.sha256.json", manifest_bytes)
-        sig_bytes = hmac.new(self.manifest_key, manifest_bytes, hashlib.sha256).hexdigest().encode("ascii")
-        self._upload(f"{clean_prefix}/_manifest.sha256.json.sig", sig_bytes)
+        self._upload(
+            f"{clean_prefix}/_manifest.sha256.json.sig",
+            self._sign_manifest(manifest_bytes, key, 3),
+        )
         return result
 
     def attempt_locked_delete(self, key: str) -> bool:
@@ -622,6 +703,19 @@ class WormVault:
 
     def attempt_locked_overwrite(self, key: str, payload: bytes = b"tampered") -> bool:
         return self.provider.attempt_locked_overwrite(key, payload, self._versions.get(key))
+
+    @staticmethod
+    def _clean_prefix(prefix: str) -> str:
+        clean = prefix.strip("/")
+        if not clean or clean.startswith("/") or ".." in Path(clean).parts:
+            raise ValueError(f"Unsafe snapshot prefix rejected: {prefix!r}")
+        return clean
+
+    @staticmethod
+    def _reject_relative(rel_name: str) -> None:
+        path = Path(rel_name)
+        if not rel_name or path.is_absolute() or ".." in path.parts or "\\" in rel_name:
+            raise ValueError(f"Unsafe manifest path rejected: {rel_name!r}")
 
     @staticmethod
     def _parse_manifest(manifest_bytes: bytes) -> dict[str, tuple[str, str | None]]:
@@ -634,81 +728,170 @@ class WormVault:
         # v1 manifests: flat {path: sha256}, no pinned versions
         return {rel: (sha, None) for rel, sha in data.items()}
 
+    def _sign_manifest(self, manifest_bytes: bytes, key: bytes, version: int) -> bytes:
+        material = manifest_bytes if version != 3 else b"citadel/manifest/v3\n" + manifest_bytes
+        return hmac.new(key, material, hashlib.sha256).hexdigest().encode("ascii")
+
     def _authentic_pair(self, manifest_bytes: bytes, sig_bytes: bytes, key: bytes) -> bool:
         try:
             supplied_sig = sig_bytes.decode("ascii").strip()
-        except UnicodeDecodeError:
+            document = json.loads(manifest_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
             return False
-        expected_sig = hmac.new(key, manifest_bytes, hashlib.sha256).hexdigest()
+        version = document.get("citadel_manifest_version") if isinstance(document, dict) else 1
+        expected_sig = self._sign_manifest(manifest_bytes, key, 3 if version == 3 else 2).decode("ascii")
         return hmac.compare_digest(expected_sig, supplied_sig)
 
-    def _fetch_authentic_manifest(self, prefix: str, key: bytes) -> tuple[bytes, str | None]:
-        """Fetch the newest manifest whose signature verifies under the HMAC key.
+    def _manifest_meta(self, manifest_bytes: bytes) -> dict:
+        document = json.loads(manifest_bytes.decode("utf-8"))
+        if isinstance(document, dict) and document.get("citadel_manifest_version") == 3:
+            epoch = document.get("epoch")
+            if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 1:
+                raise RuntimeError("Signed manifest is missing a positive epoch")
+            return {
+                "version": 3,
+                "epoch": epoch,
+                "prefix": document.get("prefix"),
+                "store": document.get("store"),
+            }
+        return {"version": 2, "epoch": None, "prefix": None, "store": None}
 
-        Reads the latest version first; if an attacker shadowed the manifest with a
-        forged version, walks the backend's version history until an authentic
-        (signed) manifest is found. Returns (manifest_bytes, version_id or None)."""
-        clean_prefix = prefix.strip("/")
+    def _authentic_manifests(self, prefix: str, key: bytes) -> list[dict]:
+        """Every retained manifest version whose matching signature verifies."""
+        clean_prefix = self._clean_prefix(prefix)
         mkey = f"{clean_prefix}/_manifest.sha256.json"
         skey = f"{clean_prefix}/_manifest.sha256.json.sig"
-        try:
-            latest_manifest = self.provider.get_object(mkey)
-            latest_sig = self.provider.get_object(skey)
-            if self._authentic_pair(latest_manifest, latest_sig, key):
-                return latest_manifest, None
-        except Exception:
-            pass
+        found: list[dict] = []
+        seen: set[tuple[str | None, bytes]] = set()
+
+        def consider(version_id: str | None, body: bytes, signature: bytes) -> None:
+            if not self._authentic_pair(body, signature, key):
+                return
+            digest = hashlib.sha256(body).digest()
+            marker = (version_id, digest)
+            if marker in seen:
+                return
+            seen.add(marker)
+            found.append({"vid": version_id, "body": body, "digest": digest, **self._manifest_meta(body)})
+
         manifest_versions = self.provider.list_versions(mkey)
-        sig_versions = self.provider.list_versions(skey)
-        if not manifest_versions or not sig_versions:
-            raise RuntimeError(
-                f"Manifest signature verification failed for prefix {prefix!r}: "
-                f"snapshot metadata is not authentic and the backend keeps no version history to recover from"
-            )
-        for mvid in manifest_versions:
-            try:
-                mb = self.provider.get_object(mkey, mvid)
-            except Exception:
-                continue
-            for svid in sig_versions:
+        signature_versions = self.provider.list_versions(skey)
+        if manifest_versions and signature_versions:
+            for manifest_version in manifest_versions:
                 try:
-                    sb = self.provider.get_object(skey, svid)
+                    body = self.provider.get_object(mkey, manifest_version)
                 except Exception:
                     continue
-                if self._authentic_pair(mb, sb, key):
-                    return mb, mvid
+                for signature_version in signature_versions:
+                    try:
+                        signature = self.provider.get_object(skey, signature_version)
+                    except Exception:
+                        continue
+                    consider(manifest_version, body, signature)
+                    if any(item["vid"] == manifest_version for item in found):
+                        break
+        else:
+            try:
+                consider(None, self.provider.get_object(mkey), self.provider.get_object(skey))
+            except Exception:
+                return found
+        return found
+
+    def _next_epoch(self, prefix: str, key: bytes) -> int:
+        epochs = [item["epoch"] for item in self._authentic_manifests(prefix, key) if item["epoch"]]
+        return (max(epochs) if epochs else 0) + 1
+
+    def _select_manifest(self, prefix: str, key: bytes) -> tuple[bytes, str | None]:
+        """Choose the highest epoch, never the merely latest object.
+
+        An attacker with write access can republish an older authentic manifest
+        as the current version. That pair still verifies, so restore follows the
+        signed epoch and then requires the chosen version to still be retained.
+        """
+        clean_prefix = self._clean_prefix(prefix)
+        found = self._authentic_manifests(prefix, key)
+        if not found:
+            raise RuntimeError(
+                f"Manifest signature verification failed for prefix {prefix!r}: "
+                "snapshot metadata is not authentic"
+            )
+        current = [item for item in found if item["version"] == 3]
+        if current:
+            highest = max(item["epoch"] for item in current)
+            pool = [item for item in current if item["epoch"] == highest]
+            if len({item["digest"] for item in pool}) != 1:
+                raise RuntimeError(f"Conflicting manifests at epoch {highest} for prefix {prefix!r}")
+            bound = pool[0]
+            if bound["prefix"] != clean_prefix or bound["store"] != self.provider.store_id():
+                raise RuntimeError(f"Manifest for prefix {prefix!r} is not bound to this store")
+        else:
+            pool = found
+            if len({item["digest"] for item in pool}) != 1:
+                raise RuntimeError(
+                    f"More than one authentic manifest exists for prefix {prefix!r} and none carries an epoch. "
+                    "Refusing to guess. Take a new backup with this version of Citadel."
+                )
+        errors: list[str] = []
+        mkey = f"{clean_prefix}/_manifest.sha256.json"
+        for item in pool:
+            if not item["vid"]:
+                return item["body"], None
+            try:
+                self.provider.verify_version_retained(mkey, item["vid"])
+            except Exception as exc:
+                errors.append(str(exc))
+                continue
+            return item["body"], item["vid"]
         raise RuntimeError(
-            f"Manifest signature verification failed for prefix {prefix!r}: "
-            f"no authentic manifest version found in backend history"
+            f"Authentic manifest for prefix {prefix!r} has no retained version left: " + "; ".join(errors)
         )
 
     def restore_snapshot(self, prefix: str, target_dir: Path) -> tuple[int, int]:
         self.provider.verify_lock_enabled()
         key = self._require_manifest_key()
-        clean_prefix = prefix.strip("/")
-        manifest_bytes, manifest_vid = self._fetch_authentic_manifest(prefix, key)
-        if manifest_vid:
-            self.provider.verify_version_retained(f"{clean_prefix}/_manifest.sha256.json", manifest_vid)
+        clean_prefix = self._clean_prefix(prefix)
+        manifest_bytes, _manifest_vid = self._select_manifest(prefix, key)
         entries = self._parse_manifest(manifest_bytes)
         target_root = target_dir.resolve()
-        target_root.mkdir(parents=True, exist_ok=True)
-        for p in target_root.rglob("*"):
-            if p.is_file():
-                p.unlink()
-        verified = 0
-        for rel_name, (expected_sha, version_id) in entries.items():
-            dest = (target_root / rel_name).resolve()
-            if dest == target_root or target_root not in dest.parents:
-                raise ValueError(f"Unsafe manifest path rejected: {rel_name!r}")
-            obj_key = f"{clean_prefix}/{rel_name}"
-            if version_id:
-                self.provider.verify_version_retained(obj_key, version_id)
-            data = self.provider.get_object(obj_key, version_id)
-            if hashlib.sha256(data).hexdigest() != expected_sha:
-                raise RuntimeError(f"SHA-256 verification failed for {rel_name!r}")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
-            verified += 1
+        if target_root.exists() and not target_root.is_dir():
+            raise RuntimeError(f"Restore destination {target_root} is not a directory")
+        parent = target_root.parent
+        parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        staging = parent / f".{target_root.name}.citadel-staging-{stamp}"
+        staging.mkdir()
+        try:
+            verified = 0
+            for rel_name, (expected_sha, version_id) in entries.items():
+                self._reject_relative(rel_name)
+                dest = (staging / rel_name).resolve()
+                if dest == staging or staging not in dest.parents:
+                    raise ValueError(f"Unsafe manifest path rejected: {rel_name!r}")
+                obj_key = f"{clean_prefix}/{rel_name}"
+                if version_id:
+                    self.provider.verify_version_retained(obj_key, version_id)
+                data = self.provider.get_object(obj_key, version_id)
+                if hashlib.sha256(data).hexdigest() != expected_sha:
+                    raise RuntimeError(f"SHA-256 verification failed for {rel_name!r}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                verified += 1
+            if verified != len(entries):
+                raise RuntimeError("Restore wrote a different file count than the signed manifest")
+            previous = None
+            if target_root.exists():
+                previous = parent / f"{target_root.name}.citadel-previous-{stamp}"
+                os.replace(target_root, previous)
+            try:
+                os.replace(staging, target_root)
+            except Exception:
+                if previous is not None and previous.exists() and not target_root.exists():
+                    os.replace(previous, target_root)
+                raise
+        except Exception:
+            if staging.exists():
+                shutil.rmtree(staging)
+            raise
         return verified, len(entries)
 
 
@@ -1004,6 +1187,31 @@ def _run_self_test() -> int:
             assert s_verified == s_expected == 2
             assert (shadow_dst / "a.txt").read_text() == "alpha"
             assert (shadow_dst / "nested" / "b.txt").read_text() == "beta"
+
+            # Republishing an older authentic manifest must not roll the restore back.
+            (src / "a.txt").write_text("alpha")
+            vault.upload_snapshot(src, "snap-roll")
+            (src / "a.txt").write_text("alpha-v2")
+            vault.upload_snapshot(src, "snap-roll")
+            with srv.lock:
+                old_manifest = srv.objects["snap-roll/_manifest.sha256.json"][0]["body"]
+                old_sig = srv.objects["snap-roll/_manifest.sha256.json.sig"][0]["body"]
+            raw.put_object(Bucket=cfg.bucket, Key="snap-roll/_manifest.sha256.json", Body=old_manifest)
+            raw.put_object(Bucket=cfg.bucket, Key="snap-roll/_manifest.sha256.json.sig", Body=old_sig)
+            roll_dst = base / "dst-roll"
+            r_verified, r_expected = vault.restore_snapshot("snap-roll", roll_dst)
+            assert r_verified == r_expected == 2
+            assert (roll_dst / "a.txt").read_text() == "alpha-v2"
+
+            occupied = base / "dst-occupied"
+            occupied.mkdir()
+            (occupied / "old.txt").write_text("keep")
+            vault.restore_snapshot("snap-1", occupied)
+            assert (occupied / "a.txt").read_text() == "alpha"
+            assert not (occupied / "old.txt").exists()
+            preserved = list(base.glob("dst-occupied.citadel-previous-*"))
+            assert len(preserved) == 1 and (preserved[0] / "old.txt").read_text() == "keep"
+            (src / "a.txt").write_text("alpha")
             # A wrong key must still fail even with version history to walk.
             wrong_key_vault = WormVault(provider, manifest_key=b"y" * 48)
             try:
@@ -1060,6 +1268,22 @@ def _run_self_test() -> int:
         local_verified, local_expected = local_vault.restore_snapshot("snap-local", local_dst)
         assert local_verified == local_expected == 2
         assert (local_dst / "nested" / "b.txt").read_text() == "beta"
+
+    from types import SimpleNamespace
+    AzureBlobWormProvider._require_azure_worm(
+        SimpleNamespace(has_immutability_policy=False, immutable_storage_with_versioning_enabled=True),
+        "lab",
+    )
+    AzureBlobWormProvider._require_azure_worm({"has_immutability_policy": True}, "lab")
+    try:
+        AzureBlobWormProvider._require_azure_worm(
+            SimpleNamespace(has_immutability_policy=False, immutable_storage_with_versioning_enabled=False),
+            "lab",
+        )
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("a container with no WORM flag was accepted")
 
     print("[PASS] worm_vault self-test verified S3 Object Lock and local filesystem providers, pinned-version restore under shadow attack, delete/overwrite rejection, manifest signing, and nested SHA-256 restore")
     return 0

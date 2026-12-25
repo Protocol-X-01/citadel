@@ -1,10 +1,10 @@
 title: Impair Defenses — Disable or Uninstall Security Tools
-id: 8f2a6c1e-4b7d-4e2a-9c11-666666666666
-status: test
+id: cbf7f737-7099-46b9-a7bf-730f6255eb0c
+status: experimental
 description: Detects attempts to disable, stop, or uninstall EDR, antivirus, or other security defenses — common ransomware precursor (MITRE T1562). Covers net/sc service stops, PowerShell tampering, and registry/taskkill evasion.
 references:
     - https://attack.mitre.org/techniques/T1562/
-author: BASTION
+author: Rampart
 date: 2026-12-19
 tags:
     - attack.defense_evasion

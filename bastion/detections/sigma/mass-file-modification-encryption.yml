@@ -1,11 +1,11 @@
-title: Mass File Modification Consistent With Ransomware Encryption
-id: 8f2a6c1e-4b7d-4e2a-9c11-222222222222
-status: test
-description: Detects a single process rapidly modifying many files and/or renaming them with a new extension (MITRE T1486). Requires file-creation/modification telemetry (EDR/Sysmon 11) with aggregation in your SIEM — tune thresholds to baseline.
+title: Ransom-Like File Extension On A Single File
+id: bff42370-a9fb-42c9-af7c-3f5cde5ff042
+status: experimental
+description: Records one file whose name ends in an extension often used after ransomware encryption (MITRE T1486). One notes.enc file is not evidence of encryption. This rule is a weak signal at low severity so a SIEM can count distinct TargetFilename values for one process over a short window. This pack does not ship that count. A Sigma correlation rule is not included because this pack is compiled as individual rules, and a correlation document would not produce a query here. In-place encryption that keeps the original extension is invisible to this rule. Use the canary-file rule for a single-event signal.
 references:
     - https://attack.mitre.org/techniques/T1486/
-author: BASTION
-date: 2026-12-19
+author: Rampart
+date: 2026-12-25
 tags:
     - attack.impact
     - attack.t1486
@@ -13,16 +13,14 @@ logsource:
     category: file_event
     product: windows
 detection:
-    selection:
+    selection_extension:
         TargetFilename|endswith:
             - '.locked'
             - '.encrypted'
             - '.enc'
             - '.crypt'
             - '.darkside'
-    # Aggregation (SIEM-side): alert when one Image modifies >50 distinct
-    # TargetFilenames within 5 minutes. Tune the count/window to your baseline.
-    condition: selection
-level: critical
+    condition: selection_extension
+level: low
 falsepositives:
-    - Backup, archiving, and encryption-at-rest tools — allowlist known-good processes by signer/path.
+    - Password-vault exports, installer payloads, and legitimate encrypted archives use .enc and .encrypted. Do not page on one event.

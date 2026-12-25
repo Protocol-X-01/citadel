@@ -1,8 +1,8 @@
-# Control Mapping — BASTION ↔ Recognized Frameworks
+# Control Mapping — Rampart ↔ Recognized Frameworks
 
-Purpose: let auditors, insurers, and procurement teams trace every BASTION control to a recognized standard. Mappings are guidance for assessors, not a certification claim.
+Purpose: let auditors, insurers, and procurement teams trace every Rampart control to a recognized standard. Mappings are guidance for assessors, not a certification claim. Rampart was published as BASTION.
 
-| BASTION control (blueprint §) | CIS Controls v8 | NIST CSF 2.0 | NIST SP 800-53 (Rev.5) | ISO/IEC 27001:2022 Annex A |
+| Rampart control (blueprint §) | CIS Controls v8 | NIST CSF 2.0 | NIST SP 800-53 (Rev.5) | ISO/IEC 27001:2022 Annex A |
 |---|---|---|---|---|
 | Phishing-resistant MFA, tiered admin, LAPS (§1) | 5 (Account Mgmt), 6 (Access Control) | PR.AA, GV.SC | IA-2, AC-2, AC-6 | 5.15 Access control, 5.17 Authentication, 8.2 Privileged access |
 | Edge patching, KEV-first SLAs (§2, audit kit) | 7 (Vuln Mgmt) | ID.IM, PR.PS | RA-5, SI-2 | 8.8 Management of technical vulnerabilities |

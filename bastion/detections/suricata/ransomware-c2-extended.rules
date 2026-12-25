@@ -1,17 +1,20 @@
 # Additional ransomware C2 / exfiltration network rules.
-# Tune before enforcing — pair with egress allowlists, DNS RPZ, and NetFlow.
+# Tune before enforcing. Pair with egress allowlists, DNS RPZ, and NetFlow.
 # SIDs 1000010-1000019 reserved for this pack.
+# These are hints. A hit is not proof of ransomware.
 
-# Periodic small outbound connections: possible C2 beaconing
-alert tcp any any -> any any (msg:"BASTION possible C2 beaconing - periodic small outbound"; flow:to_server,established; dsize:1:200; threshold: type both, track by_src, count 12, seconds 60; classtype:trojan-activity; sid:1000010; rev:1;)
+# Many small packets to one host on a port that is not web, DNS, mail, or SSH.
+# The previous revision matched ordinary HTTPS.
+alert tcp any any -> any ![80,443,53,22,25,465,587,993,995] (msg:"Rampart possible C2 beaconing - many small packets to one non-web port"; flow:to_server,established; dsize:1:200; threshold: type both, track by_dst, count 40, seconds 60; classtype:trojan-activity; sid:1000010; rev:2;)
 
-# Large outbound HTTP upload: possible exfiltration
-alert http any any -> any any (msg:"BASTION possible exfiltration - large HTTP upload"; flow:to_server,established; http.request_method; content:"POST"; http.client_body; threshold: type both, track by_src, bytes > 1000000, seconds 300; classtype:trojan-activity; sid:1000011; rev:1;)
+# A burst of full-size HTTP POST packets from one host. One large POST is not enough.
+# Suricata's threshold keyword has no byte counter, so this counts packets.
+alert http any any -> any any (msg:"Rampart possible exfiltration - many large HTTP POST packets"; flow:to_server,established; http.request_method; content:"POST"; dsize:>1000; threshold: type both, track by_src, count 40, seconds 60; classtype:trojan-activity; sid:1000011; rev:2;)
 
-# Outbound connection to newly observed rare destination (heuristic: non-standard ports)
-alert tcp any any -> any any (msg:"BASTION outbound to non-standard port"; flow:to_server,established; dst_port:!80 !443 !53 !25 !465 !587 !993 !995; threshold: type both, track by_src, count 50, seconds 300; classtype:trojan-activity; sid:1000012; rev:1;)
+# A burst of new connections to ports outside the short allow set above.
+alert tcp any any -> any ![80,443,53,22,25,465,587,993,995] (msg:"Rampart outbound burst to a non-standard port"; flow:to_server,established; threshold: type both, track by_src, count 50, seconds 300; classtype:trojan-activity; sid:1000012; rev:2;)
 
-# DNS query to .top/.xyz/.buzz TLDs (commonly abused by DGA/C2)
-alert dns any any -> any any (msg:"BASTION DNS query to abused TLD"; dns.query; content:".top"; nocase; classtype:trojan-activity; sid:1000013; rev:1;)
-alert dns any any -> any any (msg:"BASTION DNS query to abused TLD"; dns.query; content:".xyz"; nocase; classtype:trojan-activity; sid:1000014; rev:1;)
-alert dns any any -> any any (msg:"BASTION DNS query to abused TLD"; dns.query; content:".buzz"; nocase; classtype:trojan-activity; sid:1000015; rev:1;)
+# The TLD must end the query. A substring such as ".topology" must not match ".top".
+alert dns any any -> any any (msg:"Rampart DNS query to abused TLD"; dns.query; pcre:"/\.top$/i"; classtype:trojan-activity; sid:1000013; rev:2;)
+alert dns any any -> any any (msg:"Rampart DNS query to abused TLD"; dns.query; pcre:"/\.xyz$/i"; classtype:trojan-activity; sid:1000014; rev:2;)
+alert dns any any -> any any (msg:"Rampart DNS query to abused TLD"; dns.query; pcre:"/\.buzz$/i"; classtype:trojan-activity; sid:1000015; rev:2;)

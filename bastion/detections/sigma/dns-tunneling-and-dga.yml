@@ -1,11 +1,11 @@
 title: Possible DNS Tunneling or DGA Activity
-id: 8f2a6c1e-4b7d-4e2a-9c11-444444444444
-status: test
+id: c5764f12-cdd1-486a-b365-a718d98de3ad
+status: experimental
 description: Detects unusually long DNS queries, TXT/NULL record abuse, and NXDOMAIN bursts consistent with DNS tunneling or domain-generation algorithms used for C2/exfiltration (MITRE T1071.004, T1567). Requires DNS query logging (split-horizon resolver, Zeek, or EDR DNS telemetry).
 references:
     - https://attack.mitre.org/techniques/T1071/004/
     - https://attack.mitre.org/techniques/T1567/
-author: BASTION
+author: Rampart
 date: 2026-12-19
 tags:
     - attack.command_and_control
